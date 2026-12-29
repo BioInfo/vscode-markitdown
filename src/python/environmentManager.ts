@@ -120,6 +120,8 @@ export class PythonEnvironmentManager {
 
     /** Human-readable description of the environment, for the info command. */
     public async describeEnvironment(): Promise<string> {
+        // Commands run with this as cwd; without it every spawn fails with ENOENT.
+        await fs.promises.mkdir(this.storageDir, { recursive: true });
         const lines: string[] = [];
         const venvPython = this.venvPython();
         lines.push(`Environment: ${this.venvPath}`);

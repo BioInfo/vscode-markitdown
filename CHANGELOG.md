@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - With `overwriteExisting` on, converting `report.pdf` and `Report.docx` in one batch on macOS or Windows left only the last result, because the two output names differ only in case. The second one now gets a number.
 - When the Python environment disappeared while VS Code was open, folder and multi-file conversions kept failing until a window reload. The next conversion now rebuilds it.
+- Show Environment Info reported uv as not found when it was run before the first conversion, even with uv installed.
 
 ## [0.4.1] - 2026-11-26
 

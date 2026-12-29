@@ -156,3 +156,27 @@ test('killAllChildren stops a running child (used on deactivate)', { skip: proce
     const r = await running;
     assert.equal(r.exitCode, -1);
 });
+
+// --------------------------------------------------------- environment info
+test('environment info creates the storage folder its commands run in', async () => {
+    const fs = require('node:fs');
+    const Module = require('node:module');
+    const load = Module._load;
+    const vscode = { workspace: { getConfiguration: () => ({ get: (_key, fallback) => fallback }) } };
+    Module._load = function (request, ...rest) {
+        return request === 'vscode' ? vscode : load.call(this, request, ...rest);
+    };
+    const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mid-info-'));
+    try {
+        const { PythonEnvironmentManager } = require('../out/python/environmentManager.js');
+        const storage = path.join(tmp, 'not', 'created', 'yet');
+        const manager = new PythonEnvironmentManager(
+            { globalStorageUri: { fsPath: storage }, extensionPath: tmp }, { log() {}, append() {} });
+        const info = await manager.describeEnvironment();
+        assert.match(info, /not built yet/);
+        assert.ok(fs.existsSync(storage), 'storage folder was not created');
+    } finally {
+        Module._load = load;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});

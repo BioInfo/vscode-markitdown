@@ -5,13 +5,13 @@ import { PythonEnvironmentManager } from '../python/environmentManager';
 import { ConfigurationManager } from '../config/configurationManager';
 import { ErrorHandler, ConversionError } from '../utils/errorHandler';
 import { SUPPORTED_EXTENSIONS } from '../formats';
-import { resolveOutputPath, resolveOutputDir } from './outputPath';
+import { resolveOutputPath, resolveOutputDir, claimKey } from './outputPath';
 
 export interface ConvertOptions {
     token?: vscode.CancellationToken;
     /** Batch mode: no per-file notifications or editor tabs. */
     quiet?: boolean;
-    /** Output paths already used in this batch, so two inputs never share one. */
+    /** Keys (claimKey) of output paths already used in this batch, so two inputs never share one. */
     claimed?: Set<string>;
 }
 
@@ -59,12 +59,12 @@ export class ConversionOrchestrator {
 
         const claimed = opts.claimed ?? new Set<string>();
         const exists = async (p: string) =>
-            claimed.has(p) || fs.promises.access(p).then(() => true, () => false);
+            claimed.has(claimKey(p)) || fs.promises.access(p).then(() => true, () => false);
         // A batch never writes two inputs to one path, even with overwrite on:
         // with overwrite, only paths claimed in this batch count as taken.
         const overwrite = config.overwriteExisting;
         const pick = () => resolveOutputPath(inputPath, { overwriteExisting: false, outputDir },
-            overwrite ? async p => claimed.has(p) : exists);
+            overwrite ? async p => claimed.has(claimKey(p)) : exists);
 
         const convert = async (outputPath: string) => this.pythonManager.convertFile(inputPath, outputPath, {
             keepDataUris: config.keepDataUris,
@@ -75,7 +75,7 @@ export class ConversionOrchestrator {
         });
 
         let outputPath = await pick();
-        claimed.add(outputPath);
+        claimed.add(claimKey(outputPath));
         let result;
         try {
             result = await convert(outputPath);
@@ -83,7 +83,7 @@ export class ConversionOrchestrator {
             // Another process created the file between our check and the write: pick again once.
             if (error instanceof ConversionError && error.errorType === 'exists') {
                 outputPath = await pick();
-                claimed.add(outputPath);
+                claimed.add(claimKey(outputPath));
                 result = await convert(outputPath);
             } else {
                 throw error;

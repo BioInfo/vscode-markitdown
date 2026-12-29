@@ -39,6 +39,14 @@ export async function resolveOutputPath(
 }
 
 /**
+ * Key for tracking paths a batch has already written. Windows and macOS file
+ * systems usually ignore case, so Report.md and report.md are one file there.
+ */
+export function claimKey(outputPath: string, platform: string = process.platform): string {
+    return platform === 'win32' || platform === 'darwin' ? outputPath.toLowerCase() : outputPath;
+}
+
+/**
  * Resolve the configured output directory. Empty = next to the source file.
  * Relative paths are taken from the workspace folder holding the file, or the
  * file's own directory when it is outside any workspace.

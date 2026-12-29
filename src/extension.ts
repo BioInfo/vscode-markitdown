@@ -175,6 +175,9 @@ async function convertBatch(files: vscode.Uri[]): Promise<void> {
                 } catch (error) {
                     const info = categorize(error);
                     if (info.category === ErrorCategory.Cancelled) { cancelled = true; break; }
+                    if (info.category === ErrorCategory.EnvironmentMissing) {
+                        initializePromise = null; // rebuild on the next command
+                    }
                     failed.push({ file: files[i].fsPath, error: info.message });
                 }
             }

@@ -54,7 +54,7 @@ test('every menu clause lists exactly the supported extensions', () => {
 });
 
 // ------------------------------------------------------------ output path
-const { resolveOutputPath, resolveOutputDir } = require('../out/conversion/outputPath.js');
+const { resolveOutputPath, resolveOutputDir, claimKey } = require('../out/conversion/outputPath.js');
 const path = require('node:path');
 const taken = (...names) => async p => names.includes(path.basename(p));
 
@@ -85,6 +85,13 @@ test('resolveOutputDir: empty, absolute, relative to workspace or file', () => {
     assert.equal(resolveOutputDir('/abs', '/w/sub/a.pdf', '/w'), '/abs');
     assert.equal(resolveOutputDir('md', '/w/sub/a.pdf', '/w'), path.join('/w', 'md'));
     assert.equal(resolveOutputDir('md', '/x/a.pdf', undefined), path.join('/x', 'md'));
+});
+
+test('claimKey ignores case only where the file system usually does', () => {
+    for (const platform of ['win32', 'darwin']) {
+        assert.equal(claimKey('/d/Report.md', platform), claimKey('/d/report.md', platform));
+    }
+    assert.notEqual(claimKey('/d/Report.md', 'linux'), claimKey('/d/report.md', 'linux'));
 });
 
 // ------------------------------------------------------- categorization

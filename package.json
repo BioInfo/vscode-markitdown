@@ -167,6 +167,9 @@
     "mocha": "^10.1.0",
     "typescript": "^4.9.4"
   },
+  "overrides": {
+    "serialize-javascript": "^7.1.3"
+  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",

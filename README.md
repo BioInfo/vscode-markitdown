@@ -6,10 +6,10 @@
 
 **Convert PDFs, Word docs, slides, spreadsheets, web pages and data files to Markdown from inside VS Code.**
 
-[![Marketplace](https://vsmarketplacebadges.dev/version/bioinfo.markitdown-vscode.svg?style=flat-square&label=Marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
-[![Installs](https://vsmarketplacebadges.dev/installs/bioinfo.markitdown-vscode.svg?style=flat-square&label=Installs&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
-[![Downloads](https://vsmarketplacebadges.dev/downloads/bioinfo.markitdown-vscode.svg?style=flat-square&label=Downloads&color=0aa)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
-[![Rating](https://vsmarketplacebadges.dev/rating-star/bioinfo.markitdown-vscode.svg?style=flat-square&label=Rating)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode&ssr=false#review-details)
+[![Marketplace](https://vsmarketplacebadges.dev/version/bioinfo.markitdown-vscode.png?style=flat-square&label=Marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
+[![Installs](https://vsmarketplacebadges.dev/installs/bioinfo.markitdown-vscode.png?style=flat-square&label=Installs&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
+[![Downloads](https://vsmarketplacebadges.dev/downloads/bioinfo.markitdown-vscode.png?style=flat-square&label=Downloads&color=0aa)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
+[![Rating](https://vsmarketplacebadges.dev/rating-star/bioinfo.markitdown-vscode.png?style=flat-square&label=Rating)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode&ssr=false#review-details)
 [![License: MIT](https://img.shields.io/github/license/BioInfo/vscode-markitdown?style=flat-square&color=lightgrey)](LICENSE)
 
 [Install](#installation) · [Features](#features) · [Formats](#supported-formats) · [Usage](#usage) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)

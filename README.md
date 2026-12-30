@@ -40,7 +40,6 @@ Right-click a `.pdf`, `.docx`, `.pptx`, `.xlsx`, or a dozen other formats and ge
 |--------|-------|
 | **Marketplace** | Open Extensions (`Ctrl/Cmd+Shift+X`), search **MarkItDown**, click Install |
 | **Command line** | `code --install-extension bioinfo.markitdown-vscode` |
-| **VSIX** | Grab the latest `.vsix` from [Releases](https://github.com/BioInfo/vscode-markitdown/releases) and run *Extensions: Install from VSIX…* |
 
 **First run** builds a private Python environment and installs `markitdown` into it. With [uv](https://docs.astral.sh/uv/) installed this takes seconds, and uv can download Python for you if you don't have it. Without uv it uses your Python 3.10 or newer and pip, which takes a minute or two. Progress shows in a notification you can cancel, and the install output streams to the **MarkItDown** output channel.
 

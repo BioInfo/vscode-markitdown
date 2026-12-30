@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `overwriteExisting` on, converting `report.pdf` and `Report.docx` in one batch on macOS or Windows left only the last result, because the two output names differ only in case. The second one now gets a number.
 - When the Python environment disappeared while VS Code was open, folder and multi-file conversions kept failing until a window reload. The next conversion now rebuilds it.
 - Show Environment Info reported uv as not found when it was run before the first conversion, even with uv installed.
+- Some error messages had two periods in a row.
+
+### Changed
+- Shorter README, settings descriptions and security page. The security page now matches how the extension works (it still described the 0.2.0 design).
 
 ## [0.4.1] - 2026-11-26
 
@@ -24,8 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI also runs with Python 3.15 first on PATH, with and without uv, and a canary job reports when 3.15 wheels become available.
 
 ## [0.4.0] - 2026-11-14
-
-A full review of the codebase, not just the last fix. The main changes:
 
 ### Added
 - **uv support.** When uv is installed, the environment builds in seconds, and uv can download Python if none is installed (`markitdown.useUv`).

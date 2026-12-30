@@ -4,7 +4,7 @@
 
 # MarkItDown for VS Code
 
-**Turn PDFs, Word docs, slides, spreadsheets, web pages, and data files into clean Markdown. One click, right inside your editor.**
+**Convert PDFs, Word docs, slides, spreadsheets, web pages and data files to Markdown from inside VS Code.**
 
 [![Marketplace](https://vsmarketplacebadges.dev/version/bioinfo.markitdown-vscode.svg?style=flat-square&label=Marketplace&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
 [![Installs](https://vsmarketplacebadges.dev/installs/bioinfo.markitdown-vscode.svg?style=flat-square&label=Installs&color=007ACC)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode)
@@ -12,29 +12,29 @@
 [![Rating](https://vsmarketplacebadges.dev/rating-star/bioinfo.markitdown-vscode.svg?style=flat-square&label=Rating)](https://marketplace.visualstudio.com/items?itemName=bioinfo.markitdown-vscode&ssr=false#review-details)
 [![License: MIT](https://img.shields.io/github/license/BioInfo/vscode-markitdown?style=flat-square&color=lightgrey)](LICENSE)
 
-[Install](#-installation) · [Features](#-features) · [Formats](#-supported-formats) · [Usage](#-usage) · [How it works](#%EF%B8%8F-how-it-works) · [Troubleshooting](#-troubleshooting)
+[Install](#installation) · [Features](#features) · [Formats](#supported-formats) · [Usage](#usage) · [How it works](#how-it-works) · [Troubleshooting](#troubleshooting)
 
 </div>
 
 ---
 
-Stop leaving your editor to convert a file. Right-click a `.pdf`, `.docx`, `.pptx`, `.xlsx`, or a dozen other formats and get a clean `.md` next to it. MarkItDown wraps Microsoft's [`markitdown`](https://github.com/microsoft/markitdown) library and manages its own isolated Python environment, so there is nothing to configure beyond having Python on your PATH.
+Right-click a `.pdf`, `.docx`, `.pptx`, `.xlsx`, or a dozen other formats and get a `.md` file next to it. The extension uses Microsoft's [`markitdown`](https://github.com/microsoft/markitdown) library and sets up its own Python environment for it. You need Python 3.10 or newer, or [uv](https://docs.astral.sh/uv/).
 
 79,000+ installs on the VS Code Marketplace.
 
-## ✨ Features
+## Features
 
-- **One-click conversion** from the Explorer, the editor tab menu or the Command Palette
+- **Convert** from the Explorer, the editor tab menu or the Command Palette
 - **Documents**: PDF, DOCX, PPTX, XLSX, XLS, EPUB, Outlook MSG, Jupyter notebooks
 - **Web & data**: HTML, CSV, JSON, XML
-- **Images**: PNG, JPG, JPEG, GIF (EXIF/metadata; not OCR)
+- **Images**: PNG, JPG, JPEG, GIF (EXIF and other metadata, no OCR)
 - **Audio**: MP3, WAV, M4A metadata, plus optional speech transcription (off by default, see below)
 - **Archives**: ZIP, processed recursively
 - **Folders and batches**: right-click a folder, or select several files, and convert them all with one progress bar you can cancel
-- **Safe output**: writes `name.md` next to the source (or to a folder you choose), with numbered variants instead of overwriting
-- **Honest results**: a damaged or mislabelled file is reported as damaged instead of producing garbage
+- **Output**: writes `name.md` next to the source (or to a folder you choose), and adds a number if that name is taken
+- **Damaged files**: a damaged or mislabelled file gives you an error message and no output
 
-## 📦 Installation
+## Installation
 
 | Method | Steps |
 |--------|-------|
@@ -42,11 +42,11 @@ Stop leaving your editor to convert a file. Right-click a `.pdf`, `.docx`, `.ppt
 | **Command line** | `code --install-extension bioinfo.markitdown-vscode` |
 | **VSIX** | Grab the latest `.vsix` from [Releases](https://github.com/BioInfo/vscode-markitdown/releases) and run *Extensions: Install from VSIX…* |
 
-**First run** builds a private Python environment and installs `markitdown` into it. With [uv](https://docs.astral.sh/uv/) installed this takes seconds, and uv can download Python for you if you don't have it. Without uv it uses your Python 3.10 or newer and pip, which takes a minute or two. Progress shows in a notification you can cancel, and the install output streams to the **MarkItDown** output channel. After that, conversions start straight away.
+**First run** builds a private Python environment and installs `markitdown` into it. With [uv](https://docs.astral.sh/uv/) installed this takes seconds, and uv can download Python for you if you don't have it. Without uv it uses your Python 3.10 or newer and pip, which takes a minute or two. Progress shows in a notification you can cancel, and the install output streams to the **MarkItDown** output channel.
 
 **Remote, WSL and Codespaces**: the extension runs on the remote side, so Python (or uv) needs to be installed there.
 
-## 📋 Supported Formats
+## Supported formats
 
 | Category | Formats | Notes |
 |----------|---------|-------|
@@ -54,12 +54,12 @@ Stop leaving your editor to convert a file. Right-click a `.pdf`, `.docx`, `.ppt
 | Presentations | `.pptx` | Slides, titles, and bullet text |
 | Spreadsheets | `.xlsx` `.xls` | Rendered as Markdown tables |
 | Email & notebooks | `.msg` `.ipynb` | Outlook messages; Jupyter notebook cells |
-| Web & structured | `.html` `.htm` `.csv` `.json` `.xml` | Tables and structure preserved where possible |
+| Web & structured | `.html` `.htm` `.csv` `.json` `.xml` | Keeps tables and structure where it can |
 | Images | `.png` `.jpg` `.jpeg` `.gif` | EXIF/metadata only. No OCR, so images without embedded text produce empty output |
 | Audio | `.mp3` `.wav` `.m4a` | Metadata. Speech transcription only with `markitdown.audioTranscription` on, and it sends the audio to Google |
 | Archives | `.zip` | Recurses into supported files |
 
-## 🎯 Usage
+## Usage
 
 **Explorer**: right-click a supported file, several files, or a folder, and choose **MarkItDown: Convert to Markdown**.
 
@@ -67,16 +67,16 @@ Stop leaving your editor to convert a file. Right-click a `.pdf`, `.docx`, `.ppt
 
 **Command Palette**: `Ctrl/Cmd+Shift+P` → **MarkItDown: Convert to Markdown**.
 
-Two more commands help when something goes wrong: **MarkItDown: Show Environment Info** prints the Python, markitdown version and settings in use, and **MarkItDown: Rebuild Environment** deletes the private environment and builds it again.
+If something goes wrong, **MarkItDown: Show Environment Info** prints the Python, markitdown version and settings in use, and **MarkItDown: Rebuild Environment** deletes the private environment and builds it again.
 
-## ⚙️ Configuration
+## Configuration
 
 Search **MarkItDown** in Settings:
 
 | Setting | Default | Description |
 |---------|---------|-------------|
 | `markitdown.openFileOnSuccess` | `true` | Open the Markdown file after a single conversion |
-| `markitdown.overwriteExisting` | `false` | Overwrite an existing `.md` instead of creating a numbered variant |
+| `markitdown.overwriteExisting` | `false` | Overwrite an existing `.md`. When off, the new file gets a number |
 | `markitdown.outputDirectory` | empty | Folder for `.md` files. Empty = next to the source; relative paths start at the workspace folder |
 | `markitdown.keepDataUris` | `false` | Keep embedded images as base64 in the Markdown (DOCX, PPTX, HTML) |
 | `markitdown.audioTranscription` | `false` | Transcribe speech in audio files. **Sends the audio to Google's speech service** |
@@ -85,9 +85,9 @@ Search **MarkItDown** in Settings:
 | `markitdown.useUv` | `true` | Use uv when it is installed |
 | `markitdown.pipIndexUrl` | empty | Package index or corporate mirror. VS Code's `http.proxy` is passed to the installer too |
 
-## 🏗️ How It Works
+## How it works
 
-MarkItDown runs as two cooperating processes:
+The extension runs in VS Code and starts a separate Python process for each conversion:
 
 ```
 VS Code (TypeScript)  ──spawn──▶  Python venv  ──▶  markitdown  ──▶  output.md
@@ -95,13 +95,13 @@ VS Code (TypeScript)  ──spawn──▶  Python venv  ──▶  markitdown  
    file handling                   auto-managed        conversion library
 ```
 
-- The extension never touches your system Python packages. It builds a dedicated virtual environment under the extension's storage and installs `markitdown` there.
-- File paths are passed to Python as process arguments (no shell), so filenames cannot inject commands.
-- A conversion that hangs is stopped after a timeout (with its child processes), you can cancel any conversion or setup, and oversized output is capped.
-- Several VS Code windows share one environment safely: a lock stops two windows from building it at once.
+- Your system Python packages are left alone. `markitdown` goes into a virtual environment in the extension's own storage.
+- File paths are passed to Python as process arguments (no shell), so a filename can't run a command.
+- A conversion that hangs gets stopped after a timeout, along with its child processes. You can cancel any conversion or setup. Oversized output is capped.
+- VS Code windows share one environment, and a lock stops two of them from building it at once.
 - When a new version of the extension needs newer packages, the environment upgrades itself on the next conversion.
 
-## 📊 Examples
+## Examples
 
 **CSV → Markdown**
 
@@ -125,9 +125,9 @@ This document has an embedded graphic and a table.
 | Revenue | $1.2M |
 ```
 
-Tabular formats (CSV, XLSX, DOCX tables, HTML) map to Markdown tables; PDFs extract their text. Fidelity depends on the source file and the underlying `markitdown` library.
+CSV, XLSX, DOCX and HTML tables become Markdown tables. PDFs give you their text. Results vary with the source file and `markitdown`.
 
-## 🐛 Troubleshooting
+## Troubleshooting
 
 **"Python was not found" or "not a supported version"**: install Python 3.10 or newer from [python.org](https://www.python.org/downloads/). If VS Code still picks the wrong one (it can see a different PATH than your terminal), set **MarkItDown: Python Path** (`markitdown.pythonPath`) to the full path of the interpreter you want.
 
@@ -139,9 +139,9 @@ Tabular formats (CSV, XLSX, DOCX tables, HTML) map to Markdown tables; PDFs extr
 
 **Empty Markdown output**: common for image files and scanned PDFs. markitdown extracts text and metadata and does not do OCR, so a file with no embedded text produces an empty result. The extension tells you when this happens.
 
-**Still stuck?** Run **MarkItDown: Rebuild Environment**. Otherwise, [open an issue](https://github.com/BioInfo/vscode-markitdown/issues/new) with your VS Code version, Python version, the file type, and the Output-panel error.
+**Anything else**: run **MarkItDown: Rebuild Environment**. If that doesn't help, [open an issue](https://github.com/BioInfo/vscode-markitdown/issues/new) with your VS Code version, Python version, the file type, and the Output-panel error.
 
-## 🛠️ Development
+## Development
 
 ```bash
 git clone https://github.com/BioInfo/vscode-markitdown.git
@@ -154,17 +154,17 @@ npm run test:vscode  # extension-host unit tests (downloads VS Code)
 
 Press `F5` to launch the Extension Development Host.
 
-`npm run test:functional` builds a Python venv, installs the pinned markitdown spec, and converts the fixtures in `test-files/fixtures/` through the same `python/markitdown_runner.py` the extension ships, asserting real output. No manual testing.
+`npm run test:functional` builds a Python venv, installs the pinned markitdown spec, and converts the fixtures in `test-files/fixtures/` through the same `python/markitdown_runner.py` the extension ships, and checks the output.
 
 Issues and pull requests are welcome.
 
-## 📄 License
+## License
 
 MIT. See [LICENSE](LICENSE).
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
-Built on Microsoft's [markitdown](https://github.com/microsoft/markitdown). Thanks to everyone who filed issues and helped make the extension more reliable.
+Built on Microsoft's [markitdown](https://github.com/microsoft/markitdown). Thanks to everyone who filed issues.
 
 <div align="center">
 

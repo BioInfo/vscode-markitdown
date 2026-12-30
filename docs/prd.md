@@ -1,3 +1,5 @@
+> The original plan, from August 2025. The extension has changed since: images are not OCRed, conversion does not run in a sandbox, and folder conversion now exists. See the [README](../README.md) for what it does today.
+
 Product Requirements Document: MarkItDown for VS Code
 Author: Gemini
 Version: 1.0

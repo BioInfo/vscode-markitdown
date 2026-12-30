@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 
-import { categorize, ErrorCategory, MarkitdownError } from './errorCategory';
+import { categorize, ErrorCategory, MarkitdownError, notificationText } from './errorCategory';
 
 export { ErrorCategory, EnvironmentError, ConversionError, categorize } from './errorCategory';
 export type { MarkitdownError } from './errorCategory';
@@ -81,9 +81,7 @@ export class ErrorHandler {
     }
 
     private showUserNotification(error: MarkitdownError): void {
-        const message = error.suggestion ? 
-            `${error.message}. ${error.suggestion}` : 
-            error.message;
+        const message = notificationText(error);
 
         switch (error.category) {
             case ErrorCategory.EnvironmentMissing:

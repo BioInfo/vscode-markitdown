@@ -1,3 +1,5 @@
+> Notes on the 0.2.0 fixes, from October 2025. Later versions replaced some of this: paths are now passed as process arguments and are no longer base64-encoded, and the default timeout is 600 seconds. See [SECURITY.md](../SECURITY.md).
+
 # MarkItDown VS Code Extension - Security & Reliability Improvements
 
 ## Executive Summary

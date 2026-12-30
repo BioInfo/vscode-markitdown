@@ -1,6 +1,6 @@
 # VS Code Extension How‑To: Develop and Publish
 
-This guide documents the exact, repeatable process we used to build and ship MarkItDown. Follow it to create and publish your next extension end‑to‑end.
+How MarkItDown was built and published, written so you can do the same with your own extension. It dates from version 0.1.1 (August 2025). The source files are the current reference for the code.
 
 Links you will use often:
 - VS Code Publishing: https://code.visualstudio.com/api/working-with-extensions/publishing-extension
@@ -9,15 +9,12 @@ Links you will use often:
 - Python: https://www.python.org/downloads/
 - markitdown library: https://github.com/microsoft/markitdown
 
-## 0. Repo layout reference
-
-We used this structure:
+## 0. Repo layout
 ```
 .
 ├─ src/ …
 ├─ out/ (compiled)
 ├─ docs/
-├─ memory-bank/
 ├─ test-files/
 ├─ package.json
 ├─ tsconfig.json
@@ -28,24 +25,24 @@ We used this structure:
 └─ markitdown.png
 ```
 
-Important source files you can open:
-- [package.json](package.json)
-- [tsconfig.json](tsconfig.json)
-- [.vscodeignore](.vscodeignore)
-- [README.md](README.md)
-- [CHANGELOG.md](CHANGELOG.md)
-- [LICENSE](LICENSE)
-- [src/extension.ts](src/extension.ts)
-- [src/python/environmentManager.ts](src/python/environmentManager.ts)
-- [src/conversion/orchestrator.ts](src/conversion/orchestrator.ts)
-- [docs/README.md](docs/README.md)
-- [docs/prd.md](docs/prd.md)
+Source files:
+- [package.json](../package.json)
+- [tsconfig.json](../tsconfig.json)
+- [.vscodeignore](../.vscodeignore)
+- [README.md](../README.md)
+- [CHANGELOG.md](../CHANGELOG.md)
+- [LICENSE](../LICENSE)
+- [src/extension.ts](../src/extension.ts)
+- [src/python/environmentManager.ts](../src/python/environmentManager.ts)
+- [src/conversion/orchestrator.ts](../src/conversion/orchestrator.ts)
+- [docs/README.md](README.md)
+- [docs/prd.md](prd.md)
 
 ## 1. Prerequisites
 
 - Node.js 16+ and npm
 - VS Code latest
-- Python 3.7+ available on PATH
+- Python 3.10+ available on PATH
 - vsce CLI: `npm i -g @vscode/vsce`
 - GitHub CLI (optional): `gh auth login`
 
@@ -60,7 +57,7 @@ vsce --version
 ## 2. Initialize the extension project
 
 - Create a new repo and add baseline files.
-- Author the VS Code manifest in [package.json](package.json).
+- Author the VS Code manifest in [package.json](../package.json).
 
 Required manifest fields we used:
 - name, displayName, description, version, publisher (`bioinfo`)
@@ -74,7 +71,7 @@ Tip: keep SEO keywords in `keywords` for Marketplace discoverability.
 
 ## 3. TypeScript build
 
-Configure [tsconfig.json](tsconfig.json) to compile to `out/` and include `"lib": ["ES2020","DOM"]`.
+Configure [tsconfig.json](../tsconfig.json) to compile to `out/` and include `"lib": ["ES2020","DOM"]`.
 
 Build commands:
 ```bash
@@ -84,30 +81,30 @@ npm run compile
 
 ## 4. Core implementation
 
-- Extension entry: [src/extension.ts](src/extension.ts)
-- Conversion orchestration: [src/conversion/orchestrator.ts](src/conversion/orchestrator.ts)
-- Python venv and subprocess: [src/python/environmentManager.ts](src/python/environmentManager.ts)
-- Error handling/output channel: [src/utils/errorHandler.ts](src/utils/errorHandler.ts)
-- Settings bridge: [src/config/configurationManager.ts](src/config/configurationManager.ts)
+- Extension entry: [src/extension.ts](../src/extension.ts)
+- Conversion orchestration: [src/conversion/orchestrator.ts](../src/conversion/orchestrator.ts)
+- Python venv and subprocess: [src/python/environmentManager.ts](../src/python/environmentManager.ts)
+- Error handling/output channel: [src/utils/errorHandler.ts](../src/utils/errorHandler.ts)
+- Settings bridge: [src/config/configurationManager.ts](../src/config/configurationManager.ts)
 
 Key patterns:
 - Create/check venv under `globalStorageUri`
 - Detect python preferring `python3` then `python`
-- Install `markitdown[all]` to enable PDF/DOCX/PPTX/XLSX/images/audio
+- Install `markitdown` with the extras you need. Pin the version, because an unpinned `markitdown[all]` can resolve to a very old release on newer Pythons.
 - Run conversions asynchronously and report progress
 - Handle filename collisions (overwrite or numeric suffix)
 
 ## 5. User‑visible docs
 
 Provide:
-- [README.md](README.md) (features, usage, troubleshooting)
-- [CHANGELOG.md](CHANGELOG.md) (Keep a Changelog / SemVer)
+- [README.md](../README.md) (features, usage, troubleshooting)
+- [CHANGELOG.md](../CHANGELOG.md) (Keep a Changelog / SemVer)
 - Screenshots/GIFs (optional) in `docs/`
 
 ## 6. Licensing & metadata
 
-- Include [LICENSE](LICENSE) (MIT in our case)
-- Ensure `license` field in [package.json](package.json)
+- Include [LICENSE](../LICENSE) (MIT in our case)
+- Ensure `license` field in [package.json](../package.json)
 - Add repository, bugs, homepage URLs
 - Add `"qna": "marketplace"`
 
@@ -115,11 +112,11 @@ Provide:
 
 - Top‑level `markitdown.png` used as Marketplace icon
 - Recommended: 128×128 or 256×256 PNG, < 1 MB
-- Optional gallery banner (dark): set in `galleryBanner` of [package.json](package.json)
+- Optional gallery banner (dark): set in `galleryBanner` of [package.json](../package.json)
 
 ## 8. Packaging filters
 
-Create [.vscodeignore](.vscodeignore) to exclude sources, node_modules, tests, etc., so your VSIX is small. Keep compiled `out/**` and top‑level docs only.
+Create [.vscodeignore](../.vscodeignore) to exclude sources, node_modules, tests, etc., so your VSIX is small. Keep compiled `out/**` and top‑level docs only.
 
 ## 9. Local packaging
 
@@ -142,7 +139,7 @@ You’ll paste the PAT in the prompt and see “verification succeeded”.
 
 ## 11. Publishing (first time and updates)
 
-First publish for version already in [package.json](package.json):
+First publish for version already in [package.json](../package.json):
 ```bash
 vsce publish 0.1.1
 ```
@@ -161,7 +158,7 @@ Marketplace links after publish:
 ## 12. Common validation/upload issues
 
 Error: “Value cannot be null. Parameter name: v1”
-- Ensure `publisher` in [package.json](package.json) exactly matches your Publisher ID (`bioinfo`)
+- Ensure `publisher` in [package.json](../package.json) exactly matches your Publisher ID (`bioinfo`)
 - Remove non‑standard fields (e.g., `pricing`)
 - Keep `qna: "marketplace"` allowed
 - Rebuild VSIX with `vsce package` and try again or use CLI `vsce publish`
@@ -170,10 +167,10 @@ Icon too large
 - Keep PNG < 1 MB; optimize if necessary
 
 Missing engine compatibility
-- Set `"engines": {"vscode": "^1.xx.0"}` in [package.json](package.json)
+- Set `"engines": {"vscode": "^1.xx.0"}` in [package.json](../package.json)
 
 Python or dependency errors at runtime
-- We install `markitdown[all]` in venv inside [src/python/environmentManager.ts](src/python/environmentManager.ts)
+- The packages are installed into a venv by [src/python/environmentManager.ts](../src/python/environmentManager.ts)
 - First run may take minutes; show progress notification
 
 ## 13. Quality checklist (pre‑publish)
@@ -181,22 +178,22 @@ Python or dependency errors at runtime
 - [ ] Lints and builds cleanly: `npm run compile`
 - [ ] README includes features, usage, screenshots, troubleshooting
 - [ ] CHANGELOG updated with new version
-- [ ] LICENSE present and referenced in [package.json](package.json)
+- [ ] LICENSE present and referenced in [package.json](../package.json)
 - [ ] `.vscodeignore` excludes dev artifacts; VSIX < 5 MB
 - [ ] Commands appear in `contributes` and work from Command Palette and Explorer
 - [ ] Settings documented in README and declared in manifest
 - [ ] Cross‑platform smoke test (macOS/Windows/Linux)
 
-## 14. Repeatability template (new extension)
+## 14. Starting a new extension
 
 1) Clone a fresh repo  
 2) Copy these baseline files from this project:
-   - [package.json](package.json)
-   - [tsconfig.json](tsconfig.json)
-   - [.vscodeignore](.vscodeignore)
-   - [README.md](README.md)
-   - [CHANGELOG.md](CHANGELOG.md)
-   - [LICENSE](LICENSE)
+   - [package.json](../package.json)
+   - [tsconfig.json](../tsconfig.json)
+   - [.vscodeignore](../.vscodeignore)
+   - [README.md](../README.md)
+   - [CHANGELOG.md](../CHANGELOG.md)
+   - [LICENSE](../LICENSE)
    - Folder structure under `src/`
 3) Search/replace names: package name, displayName, commands, icon  
 4) Implement business logic in `src/**`  

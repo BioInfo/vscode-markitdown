@@ -95,7 +95,7 @@ test('claimKey ignores case only where the file system usually does', () => {
 });
 
 // ------------------------------------------------------- categorization
-const { categorize, ErrorCategory, EnvironmentError, ConversionError } = require('../out/utils/errorCategory.js');
+const { categorize, ErrorCategory, EnvironmentError, ConversionError, notificationText } = require('../out/utils/errorCategory.js');
 
 test('a path containing "python" or "access" does not change the category', () => {
     const r = categorize(new Error('File not found or not readable: /Users/me/Python projects/access log.pdf'));
@@ -179,4 +179,10 @@ test('environment info creates the storage folder its commands run in', async ()
         Module._load = load;
         fs.rmSync(tmp, { recursive: true, force: true });
     }
+});
+
+test('notificationText puts one period between message and suggestion', () => {
+    const text = m => notificationText(categorize(new EnvironmentError(m, 'Install uv.')));
+    assert.equal(text('No venv module.'), 'No venv module. Install uv.');
+    assert.equal(text('Python not found'), 'Python not found. Install uv.');
 });

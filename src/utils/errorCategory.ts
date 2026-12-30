@@ -28,6 +28,11 @@ export class EnvironmentError extends Error {
     }
 }
 
+/** The notification text: the message, then the suggestion, with one period between them. */
+export function notificationText(error: MarkitdownError): string {
+    return error.suggestion ? `${error.message.replace(/\.$/, '')}. ${error.suggestion}` : error.message;
+}
+
 /** A conversion failure reported by the Python runner, with its own type. */
 export class ConversionError extends Error {
     constructor(message: string, public readonly errorType: string) {

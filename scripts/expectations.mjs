@@ -52,7 +52,7 @@ const TEXT = {
     'sheet.xlsx': { lines: ['| Name | Score |', '| Alice | 95 |', '| Bob | 88 |'] },
     'sales.xls': {
         lines: [
-            '## Ventes', '| Ville | Unités | Prix |', '| Orléans | 41 | 19.50 |', '| Besançon | 7 | 22.25 |', '| Nîmes | 130 | 18.75 |',
+            '## Ventes', '| Ville | Unités | Prix |', '| Orléans | 41 | 19.5 |', '| Besançon | 7 | 22.25 |', '| Nîmes | 130 | 18.75 |',
             '## Πόλεις 都市', '| Πόλη | 都市 | Count |', '| Θεσσαλονίκη | 京都 | 12 |', '| Πάτρα | 札幌 | 34 |',
         ],
     },

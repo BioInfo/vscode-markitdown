@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2027-01-01
+
+### Fixed
+- **Tables from Excel files could hold wrong values, in every version up to 0.5.0.** Numbers were rounded, so `1234567.891` became `1.234568e+06`. A code such as `02134` could lose its zero. `N/A` and empty cells became `NaN`. If you made Markdown from an important workbook, convert it again.
+- A `|` in an Excel cell moved the rest of the row one column over. It now stays in its cell.
+- A line break in an Excel cell came out as `\n`. It's now `<br>`.
+- An Excel date without a time came out with `00:00:00` added. It's now just the date.
+- A `5` above an empty Excel cell stays `5`. Before, it became `5.0`.
+- An Excel formula that ended in an error shows `#ERROR`. Before, it was `NaN`.
+
 ## [0.5.0] - 2027-01-01
 
 The first conversion after this update sets up a new Python environment, which takes a minute or two. Without a network the old one keeps working.

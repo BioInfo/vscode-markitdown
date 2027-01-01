@@ -408,6 +408,13 @@ def _engine(kind):
         import markitdown
         from markitdown import converters
 
+        try:
+            from markitdown.converters import _xlsx_converter
+
+            _sibling("cells").install(_xlsx_converter)
+        except ImportError:  # no pandas, or a later markitdown has moved its module: only Excel is touched
+            pass
+
         if kind == "any":
             _engines[kind] = markitdown.MarkItDown(**_limits())
         else:

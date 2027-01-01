@@ -2,7 +2,7 @@
   "name": "markitdown-vscode",
   "displayName": "MarkItDown",
   "description": "Convert PDF, Word, PowerPoint, Excel, EPUB, HTML, CSV and other files to Markdown inside VS Code",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "publisher": "bioinfo",
   "author": {
     "name": "bioinfo",

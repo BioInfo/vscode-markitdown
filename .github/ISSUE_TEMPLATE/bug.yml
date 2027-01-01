@@ -1,0 +1,28 @@
+name: Something doesn't work
+description: A file that converts badly, a failed setup, an error
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: For a file that converts badly, attach a small one that shows it. This page is public, so leave out anything private.
+    validations:
+      required: true
+  - type: input
+    id: type
+    attributes:
+      label: File type
+      placeholder: .pdf
+  - type: textarea
+    id: info
+    attributes:
+      label: Environment info
+      description: |
+        Run "MarkItDown: Show Environment Info" from the Command Palette and paste the result. Take out folder names you don't want to share.
+  - type: textarea
+    id: log
+    attributes:
+      label: Error from the output channel
+      description: View > Output, then choose MarkItDown.
+      render: text

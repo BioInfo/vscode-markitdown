@@ -15,11 +15,12 @@
  * Keep MARKITDOWN_SPEC in sync with src/python/environmentManager.ts.
  */
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { EXPECT, check } from './expectations.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -34,21 +35,20 @@ const FIXTURES = path.join(ROOT, 'test-files', 'fixtures');
 const MARKITDOWN_SPEC =
   'markitdown[docx,pptx,xlsx,xls,pdf,outlook,audio-transcription]>=0.1.6,<0.2.0';
 
-// fixture -> case-insensitive substrings every conversion must contain.
-// `null` means "expected to be empty" (markitdown does EXIF/LLM, not OCR, so a
-// plain image yields no text — we assert the runner reports that cleanly).
-const EXPECTATIONS = {
-  'with_image.docx': ['Quarterly Report', 'Revenue', '1.2M'],
-  'plain.docx': ['Plain Doc', 'no graphics'],
-  'sheet.xlsx': ['Alice', '95', 'Bob'],
-  'deck.pptx': ['Deck Title', 'Bullet one'],
-  'doc.pdf': ['Hello from PDF fixture'],
-  'data.csv': ['col1', 'col2'],
-  'data.json': ['items'],
-  'data.xml': ['alpha', 'beta'],
-  'page.html': ['Title', 'bold'],
-  'pic.png': null,
-};
+const NOT_FIXTURES = ['SOURCES.md'];
+
+/** A type the extension offers without a test file, or a test file and its expectation not both there. */
+function coverageGaps() {
+  const { SUPPORTED_EXTENSIONS } = require('../out/formats.js');
+  const files = readdirSync(FIXTURES).filter(f => !NOT_FIXTURES.includes(f) && !f.startsWith('.')).map(f => f.normalize('NFC'));
+  const expected = Object.keys(EXPECT);
+  const ext = f => path.extname(f).slice(1).toLowerCase();
+  return [
+    ...SUPPORTED_EXTENSIONS.filter(e => !files.some(f => ext(f) === e)).map(e => ({ fixture: `type ${e}`, detail: 'offered, but no test file' })),
+    ...files.filter(f => !expected.includes(f)).map(f => ({ fixture: f, detail: 'test file without an expectation' })),
+    ...expected.filter(f => !files.includes(f)).map(f => ({ fixture: f, detail: 'fixture missing' })),
+  ].map(g => ({ ...g, ok: false }));
+}
 
 function run(cmd, args, opts = {}) {
   return spawnSync(cmd, args, { encoding: 'utf-8', ...opts });
@@ -101,19 +101,25 @@ function setupVenv() {
     if (r.status !== 0) fail(`venv creation failed:\n${r.stderr}`);
   }
 
+  const install = (...what) => (uv
+    ? run(uv, ['pip', 'install', '--upgrade', '--python', py, ...what], { stdio: ['ignore', 'inherit', 'inherit'] })
+    : run(py, ['-m', 'pip', 'install', '--upgrade', ...what], { stdio: ['ignore', 'inherit', 'inherit'] }));
+
   // Always run the same check the extension runs; install only if it fails.
   const check = run(py, [RUNNER, 'check']);
   if (check.status === 0) {
     console.log(`• markitdown ${check.stdout.trim()} present, skipping install`);
   } else {
     console.log(`• installing ${MARKITDOWN_SPEC} (first run, may take a minute)…`);
-    const inst = uv
-      ? run(uv, ['pip', 'install', '--upgrade', '--python', py, MARKITDOWN_SPEC], { stdio: ['ignore', 'inherit', 'inherit'] })
-      : run(py, ['-m', 'pip', 'install', '--upgrade', MARKITDOWN_SPEC], { stdio: ['ignore', 'inherit', 'inherit'] });
+    const inst = install(MARKITDOWN_SPEC);
     if (inst.status !== 0) fail('install failed (see output above).');
     const recheck = run(py, [RUNNER, 'check']);
     if (recheck.status !== 0) fail(`post-install check failed:\n${recheck.stderr}`);
     console.log(`• markitdown ${recheck.stdout.trim()} installed`);
+  }
+  const liteparse = /LITEPARSE_SPEC = '([^']+)'/.exec(readFileSync(path.join(ROOT, 'src/python/environmentManager.ts'), 'utf-8'))[1];
+  if (!run(py, [RUNNER, 'check']).stdout.includes(`LiteParse ${liteparse.split('==')[1]}`)) {
+    if (install('--only-binary', 'liteparse', liteparse).status !== 0) fail('LiteParse was not installed (see output above).');
   }
   return py;
 }
@@ -131,37 +137,42 @@ function main() {
   const tmp = mkdtempSync(path.join(tmpdir(), 'mid-fn-'));
   const results = [];
 
-  for (const [fixture, expect] of Object.entries(EXPECTATIONS)) {
+  results.push(...coverageGaps());
+
+  for (const [fixture, expect] of Object.entries(EXPECT)) {
     const input = path.join(FIXTURES, fixture);
-    if (!existsSync(input)) {
-      results.push({ fixture, ok: false, detail: 'fixture missing' });
-      continue;
-    }
+    if (!existsSync(input)) continue; // reported as a gap
     const output = path.join(tmp, fixture + '.md');
     const r = run(py, [RUNNER, 'convert', input, output]);
-
-    if (r.status !== 0) {
-      results.push({ fixture, ok: false, detail: `convert exited ${r.status}: ${r.stderr.trim()}` });
-      continue;
-    }
+    const answer = (r.stdout.match(/^RESULT:.*$/m) || [''])[0];
+    const text = existsSync(output) ? readFileSync(output, 'utf-8') : null;
     const chars = parseInt((r.stdout.match(/CHARS:(\d+)/) || [])[1] ?? '-1', 10);
-    const text = existsSync(output) ? readFileSync(output, 'utf-8') : '';
 
-    if (expect === null) {
-      // Expected-empty: runner must succeed and report 0 chars (no crash).
-      const ok = chars === 0;
-      results.push({ fixture, ok, detail: ok ? 'empty as expected' : `expected empty, got ${chars} chars` });
-      continue;
+    let wrong = check(fixture, text, answer);
+    // The exit code and the count the extension reads have to agree with the file.
+    if (!wrong && expect.knownFailure && r.status !== 1) wrong = `the known failure, but exit ${r.status}`;
+    if (!wrong && !expect.knownFailure && !expect.nothing) {
+      if (r.status !== 0) wrong = `convert exited ${r.status}: ${r.stderr.trim()}`;
+      else if (chars <= 0) wrong = `reported ${chars} chars`;
     }
+    const good = expect.knownFailure ? `KNOWN FAILURE: ${answer && JSON.parse(answer.slice(7)).error}`
+      : expect.nothing ? 'no file, and says why'
+      : `${chars} chars, content as expected${expect.lost ? ' (known: some is lost)' : ''}`;
+    results.push({ fixture, ok: !wrong, known: !wrong && !!expect.knownFailure, detail: wrong ?? good });
+  }
 
-    const lc = text.toLowerCase();
-    const missing = expect.filter((s) => !lc.includes(s.toLowerCase()));
-    const ok = chars > 0 && missing.length === 0;
-    results.push({
-      fixture,
-      ok,
-      detail: ok ? `${chars} chars, all markers present` : `missing markers: ${missing.join(', ')}`,
-    });
+  // Tests written in Python: each gets the runner and a folder of its own, and prints "ok" at the end.
+  for (const script of readdirSync(__dirname).filter(f => f.endsWith('-test.py'))) {
+    const r = run(py, [path.join(__dirname, script), RUNNER, mkdtempSync(path.join(tmp, 'py-'))]);
+    const ok = r.status === 0 && r.stdout.trim().endsWith('ok');
+    results.push({ fixture: script, ok, detail: ok ? 'ok' : (r.stderr || r.stdout).trim().split('\n').slice(-1)[0] });
+  }
+
+  {
+    const r = run(process.execPath, [path.join(__dirname, 'real-python-test.mjs')]);
+    const said = r.stdout.trim();
+    const ok = r.status === 0 && /^(ok|not tried.*)$/.test(said);
+    results.push({ fixture: 'real-python-test.mjs', ok, detail: ok ? said : (r.stderr || said).trim().split('\n').slice(-1)[0] });
   }
 
   // Runner contract: a fake Office/PDF file is rejected as corrupt (not
@@ -185,10 +196,11 @@ function main() {
   console.log('\n── Functional results ──');
   let failed = 0;
   for (const r of results) {
-    console.log(`  ${r.ok ? '✓' : '✗'} ${r.fixture.padEnd(18)} ${r.detail}`);
+    console.log(`  ${r.known ? '!' : r.ok ? '✓' : '✗'} ${r.fixture.padEnd(22)} ${r.detail}`);
     if (!r.ok) failed++;
   }
-  console.log(`\n${results.length - failed}/${results.length} passed`);
+  const known = results.filter(r => r.known).length;
+  console.log(`\n${results.length - failed - known}/${results.length} passed${known ? `, ${known} known failure(s)` : ''}`);
   process.exit(failed === 0 ? 0 : 1);
 }
 

@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Problem in the conversion itself
+    url: https://github.com/microsoft/markitdown/issues
+    about: The conversion of most file types is done by Microsoft's markitdown library.

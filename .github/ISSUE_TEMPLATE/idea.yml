@@ -1,0 +1,11 @@
+name: Idea
+description: Something you'd like the extension to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to do?
+      description: Describe the job, with an example file if you have one you can share. The roadmap in ROADMAP.md shows what's planned already.
+    validations:
+      required: true

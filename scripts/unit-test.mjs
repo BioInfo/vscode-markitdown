@@ -3,9 +3,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import './environment-test.mjs';
+import './messages-test.mjs';
 
 const require = createRequire(import.meta.url);
-const { parsePythonVersion, isSupportedPython, NO_PIP_CANDIDATES, hasKnownWheels, rankByWheels, UV_PYTHON } = require('../out/python/pythonVersion.js');
+const { parsePythonVersion, isSupportedPython, hasKnownWheels, rankByWheels, UV_PYTHON,
+    supportedRange, pythonDownload, whyNoPackages, parseSystem, installFailure, SYSTEM_QUERY } = require('../out/python/pythonVersion.js');
+
+const system = (os, arch, release = '25.0.0', musl = false) => ({ os, arch, release, musl });
+const SYSTEMS = {
+    linux: system('linux', 'x64'), alpine: system('linux', 'x64', '6.6.0', true),
+    windows: system('win32', 'x64'), windowsArm: system('win32', 'arm64'),
+    mac: system('darwin', 'arm64'), intelMac: system('darwin', 'x64'), macOS13: system('darwin', 'arm64', '22.6.0'),
+};
 
 test('parsePythonVersion reads major.minor from --version output', () => {
     assert.deepEqual(parsePythonVersion('Python 3.14.6'), [3, 14]);
@@ -26,17 +36,54 @@ test('isSupportedPython accepts 3.10 and newer, with no upper bound', () => {
 
 test('rankByWheels tries Pythons with known wheels first and drops unsupported ones', () => {
     const probes = [['python3', [3, 15]], ['python', [2, 7]], ['python3.14', [3, 14]], ['python3.12', [3, 12]], ['x', null]];
-    assert.deepEqual(rankByWheels(probes, p => p[1]).map(p => p[0]), ['python3.14', 'python3.12', 'python3']);
-    assert.equal(hasKnownWheels([3, 14]), true);
-    assert.equal(hasKnownWheels([3, 15]), false);
-    assert.equal(hasKnownWheels([3, 9]), false);
-    assert.equal(hasKnownWheels(UV_PYTHON.split('.').map(Number)), true, 'the uv pin must have known wheels');
+    const ranked = system => rankByWheels(probes, p => p[1], () => system).map(p => p[0]);
+    assert.deepEqual(ranked(SYSTEMS.linux), ['python3.14', 'python3.12', 'python3']);
+    assert.deepEqual(ranked(SYSTEMS.intelMac), ['python3.12', 'python3', 'python3.14']);
+    assert.equal(hasKnownWheels([3, 14], SYSTEMS.linux), true);
+    assert.equal(hasKnownWheels([3, 15], SYSTEMS.linux), false);
+    assert.equal(hasKnownWheels([3, 9], SYSTEMS.linux), false);
+    for (const name of ['linux', 'windows', 'windowsArm', 'mac', 'intelMac', 'macOS13']) {
+        assert.equal(hasKnownWheels(UV_PYTHON.split('.').map(Number), SYSTEMS[name]), true, `the uv pin must have known wheels on ${name}`);
+    }
 });
 
-test('NO_PIP_CANDIDATES matches only an empty candidate list', () => {
-    assert.equal(NO_PIP_CANDIDATES.test('(from versions: )'), true);
-    assert.equal(NO_PIP_CANDIDATES.test('(from versions: none)'), true);
-    assert.equal(NO_PIP_CANDIDATES.test('(from versions: 0.0.1a1)'), false);
+test('each system is sent to a Python that has packages there', () => {
+    const urls = {};
+    for (const [name, range] of [['linux', '3.10 to 3.14'], ['windows', '3.10 to 3.14'], ['windowsArm', '3.11 to 3.14'],
+        ['mac', '3.10 to 3.14'], ['intelMac', '3.10 to 3.13'], ['macOS13', '3.10 to 3.13']]) {
+        assert.equal(supportedRange(SYSTEMS[name]), range, name);
+        assert.equal(whyNoPackages(SYSTEMS[name]), null, name);
+        urls[name] = pythonDownload(SYSTEMS[name]).url;
+    }
+    assert.match(urls.linux, /astral\.sh\/uv/, 'python.org has no installer for Linux');
+    for (const name of ['windows', 'windowsArm', 'mac']) { assert.match(urls[name], /python-314\d+\/$/); }
+    for (const name of ['intelMac', 'macOS13']) { assert.match(urls[name], /python-313\d+\/$/); }
+    assert.match(whyNoPackages(SYSTEMS.alpine), /Alpine/);
+    assert.equal(pythonDownload(SYSTEMS.alpine), null);
+    assert.equal(hasKnownWheels([3, 12], SYSTEMS.alpine), false);
+});
+
+test('parseSystem reads what an interpreter says it was built for', () => {
+    const read = line => { const { os, arch, musl } = parseSystem(line); return [os, arch, musl]; };
+    assert.deepEqual(read('SYSTEM win32 win-amd64 64 -\r\n'), ['win32', 'x64', false]);
+    assert.deepEqual(read('SYSTEM win32 win-arm64 64 -'), ['win32', 'arm64', false]);
+    assert.deepEqual(read('SYSTEM win32 win32 32 -'), ['win32', '32-bit', false]);
+    assert.deepEqual(read('SYSTEM linux aarch64 32 -'), ['linux', '32-bit', false]);
+    assert.deepEqual(read('SYSTEM linux aarch64 64 musl'), ['linux', 'arm64', true]);
+    assert.deepEqual(read(''), read(`SYSTEM ${process.platform} ${process.arch} 64 -`), 'no answer means this system');
+    const python = require('node:child_process').spawnSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', SYSTEM_QUERY], { encoding: 'utf8' });
+    if (python.status === 0) { assert.match(python.stdout, /^SYSTEM \S+ \S+ (32|64) (musl|-)\s*$/); }
+});
+
+test('installFailure tells the network from a missing package', () => {
+    const none = what => `ERROR: Could not find a version that satisfies the requirement ${what} (from versions: none)`;
+    const offline = "WARNING: Retrying (Retry(total=0)) after connection broken by 'NewConnectionError(...)': /simple/markitdown/";
+    assert.equal(installFailure(`${offline}\n${none('markitdown[docx]>=0.1.6')}`), 'network');
+    assert.equal(installFailure(none('markitdown[docx]>=0.1.6')), 'no-markitdown');
+    assert.equal(installFailure(none('onnxruntime>=1.17.0 (from magika)')), 'other');
+    assert.equal(installFailure('error: Failed to fetch: https://pypi.org/simple/pip/'), 'network');
+    assert.equal(installFailure('OSError: [Errno 28] No space left on device'), 'disk');
+    assert.equal(installFailure('ERROR: ResolutionImpossible'), 'other');
 });
 
 // ---------------------------------------------------------------- formats

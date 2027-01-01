@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { ConversionOrchestrator, isSupportedFile } from './conversion/orchestrator';
+import { BatchResult, listFiles, summarize } from './conversion/messages';
 import { PythonEnvironmentManager } from './python/environmentManager';
 import { killAllChildren } from './python/process';
 import { ConfigurationManager } from './config/configurationManager';
@@ -153,61 +154,53 @@ async function walk(dir: string, out: vscode.Uri[]): Promise<void> {
     }
 }
 
-/** One progress bar, one summary, failures in the output channel. */
+/** One progress bar, one summary, every file with its result in the output channel. */
 async function convertBatch(files: vscode.Uri[]): Promise<void> {
-    const succeeded: string[] = [];
-    const empty: string[] = [];
-    const failed: Array<{ file: string; error: string }> = [];
+    const result: BatchResult = { converted: [], nothing: [], failed: [], skipped: 0 };
     const claimed = new Set<string>();
-    let cancelled = false;
 
     await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'MarkItDown', cancellable: true },
         async (progress, token) => {
             for (let i = 0; i < files.length; i++) {
-                if (token.isCancellationRequested) { cancelled = true; break; }
-                const name = path.basename(files[i].fsPath);
-                progress.report({ message: `${i + 1} of ${files.length}: ${name}`, increment: 100 / files.length });
+                const input = files[i].fsPath;
+                if (token.isCancellationRequested) { result.skipped = files.length - i; break; }
+                progress.report({ message: `${i + 1} of ${files.length}: ${path.basename(input)}`, increment: 100 / files.length });
                 try {
-                    const { outputPath, chars } = await orchestrator.convertFile(files[i], { token, quiet: true, claimed });
-                    succeeded.push(outputPath);
-                    if (chars === 0) { empty.push(files[i].fsPath); }
+                    const { outputPath, warnings } = await orchestrator.convertFile(files[i], { token, quiet: true, claimed });
+                    if (outputPath) {
+                        result.converted.push({ input, output: outputPath, warnings });
+                    } else {
+                        result.nothing.push({ input, warnings });
+                    }
                 } catch (error) {
                     const info = categorize(error);
-                    if (info.category === ErrorCategory.Cancelled) { cancelled = true; break; }
+                    if (info.category === ErrorCategory.Cancelled) { result.skipped = files.length - i; break; }
                     if (info.category === ErrorCategory.EnvironmentMissing) {
                         initializePromise = null; // rebuild on the next command
+                        result.failed.push({ input, error: info.message });
+                        result.skipped = files.length - i - 1;
+                        result.stopped = info.message;
+                        break; // every other file would fail the same way
                     }
-                    failed.push({ file: files[i].fsPath, error: info.message });
+                    result.failed.push({ input, error: info.message });
                 }
             }
         }
     );
 
-    if (empty.length > 0) {
-        errorHandler.log(`[${new Date().toISOString()}] Batch: no text extracted (images or scanned PDFs; markitdown does not do OCR):\n` +
-            empty.map(f => `  ${f}`).join('\n'));
-    }
-    if (failed.length > 0) {
-        errorHandler.log(`[${new Date().toISOString()}] Batch: ${succeeded.length} converted, ${failed.length} failed:\n` +
-            failed.map(f => `  ${f.file}: ${f.error}`).join('\n'));
-    }
-    const parts = [`${succeeded.length} converted`];
-    if (empty.length) { parts.push(`${empty.length} with no text`); }
-    if (failed.length) { parts.push(`${failed.length} failed`); }
-    if (cancelled) { parts.push(`${files.length - succeeded.length - failed.length} skipped (cancelled)`); }
-    const message = `MarkItDown: ${parts.join(', ')}`;
-
-    if (failed.length > 0 || empty.length > 0) {
-        vscode.window.showWarningMessage(message, 'Show Details').then(s => {
+    const { text, warn } = summarize(result);
+    errorHandler.log(`[${new Date().toISOString()}] ${text}\n${listFiles(result)}`);
+    if (warn) {
+        vscode.window.showWarningMessage(text, 'Show Details').then(s => {
             if (s === 'Show Details') { errorHandler.outputChannel.show(); }
         });
-    } else if (succeeded.length > 0) {
-        vscode.window.showInformationMessage(message, 'Open First').then(s => {
-            if (s === 'Open First') { orchestrator.openFile(succeeded[0]); }
+    } else if (result.converted.length > 0) {
+        vscode.window.showInformationMessage(text, 'Open First').then(s => {
+            if (s === 'Open First') { orchestrator.openFile(result.converted[0].output); }
         });
     } else {
-        vscode.window.showInformationMessage(message);
+        vscode.window.showInformationMessage(text);
     }
 }
 

@@ -5,6 +5,7 @@ import { PythonEnvironmentManager } from '../python/environmentManager';
 import { ConfigurationManager } from '../config/configurationManager';
 import { ErrorHandler, ConversionError } from '../utils/errorHandler';
 import { SUPPORTED_EXTENSIONS } from '../formats';
+import { announce, trimOutput } from './messages';
 import { resolveOutputPath, resolveOutputDir, claimKey } from './outputPath';
 
 export interface ConvertOptions {
@@ -16,8 +17,9 @@ export interface ConvertOptions {
 }
 
 export interface ConvertOutcome {
-    outputPath: string;
-    chars: number;
+    /** Null when the file holds no text: nothing was written, and the warnings say why. */
+    outputPath: string | null;
+    warnings: string[];
 }
 
 const SUPPORTED = new Set(SUPPORTED_EXTENSIONS.map(e => `.${e}`));
@@ -69,6 +71,8 @@ export class ConversionOrchestrator {
         const convert = async (outputPath: string) => this.pythonManager.convertFile(inputPath, outputPath, {
             keepDataUris: config.keepDataUris,
             transcribeAudio: config.audioTranscription,
+            pdfWithMarkitdown: config.pdfEngine === 'markitdown',
+            pdfHeaders: config.pdfHeaders,
             noClobber: !overwrite,
             timeoutMs: config.conversionTimeoutSeconds * 1000,
             token: opts.token,
@@ -90,33 +94,30 @@ export class ConversionOrchestrator {
             }
         }
 
-        if (!opts.quiet) {
-            await this.announce(inputPath, outputPath, result.chars, config.openFileOnSuccess);
+        const written = result.chars > 0 ? outputPath : null;
+        if (!written) { claimed.delete(claimKey(outputPath)); }
+        const stderr = trimOutput(result.stderr);
+        if (stderr) {
+            this.errorHandler.log(`[${new Date().toISOString()}] Messages while converting ${inputPath}:\n${stderr}`);
         }
-        return { outputPath, chars: result.chars };
+        if (!opts.quiet) {
+            await this.announce(inputPath, written, result.warnings, config.openFileOnSuccess);
+        }
+        return { outputPath: written, warnings: result.warnings };
     }
 
-    private async announce(inputPath: string, outputPath: string, chars: number, openOnSuccess: boolean): Promise<void> {
-        const fileName = path.basename(outputPath);
-        if (chars === 0) {
-            // markitdown extracts text and metadata; it does not OCR. Say so
-            // instead of silently leaving a blank file.
-            vscode.window.showWarningMessage(
-                `Converted ${path.basename(inputPath)}, but no text was extracted. Images and scanned ` +
-                `PDFs without embedded text produce empty output (markitdown does not do OCR).`,
-                'Open File'
-            ).then(selection => {
-                if (selection === 'Open File') { this.openFile(outputPath); }
-            });
-            return;
-        }
-        if (openOnSuccess) {
+    private async announce(inputPath: string, outputPath: string | null, warnings: string[], openOnSuccess: boolean): Promise<void> {
+        this.errorHandler.log([`[${new Date().toISOString()}] ${inputPath} -> ${outputPath ?? 'nothing to convert'}`, ...warnings.map(w => `    ${w}`)].join('\n'));
+        if (outputPath && openOnSuccess) {
             await this.openFile(outputPath);
         }
-        vscode.window.showInformationMessage(`Converted to ${fileName}`, 'Open File')
-            .then(selection => {
-                if (selection === 'Open File') { this.openFile(outputPath); }
-            });
+        const { text, warn, details } = announce(path.basename(inputPath), outputPath && path.basename(outputPath), warnings);
+        const buttons = [...(outputPath ? ['Open File'] : []), ...(details ? ['Show Details'] : [])];
+        const show = warn ? vscode.window.showWarningMessage : vscode.window.showInformationMessage;
+        show(text, ...buttons).then(selection => {
+            if (selection === 'Open File' && outputPath) { this.openFile(outputPath); }
+            if (selection === 'Show Details') { this.errorHandler.outputChannel.show(); }
+        });
     }
 
     public async openFile(filePath: string): Promise<void> {

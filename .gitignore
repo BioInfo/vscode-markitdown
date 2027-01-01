@@ -1,3 +1,4 @@
+# the extension
 out
 node_modules
 .vscode-test/
@@ -5,7 +6,5 @@ node_modules
 .DS_Store
 .test-venv
 __pycache__
-python/__pycache__
-memory-bank/
 CLAUDE.md
 .claude/

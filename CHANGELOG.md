@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
+The first conversion after this update sets up a new Python environment, which takes a minute or two. Without a network the old one keeps working.
+
+### Security
+- **On Apple-chip Macs and Linux, versions up to 0.4.2 could send a message to Microsoft, and our security page said nothing was sent.** It came from onnxruntime, a library that markitdown loads. It holds details of your system and a hashed ID for your machine. It doesn't include file names or content. This version switches it off. The [security page](SECURITY.md#what-042-and-earlier-could-send) says what was sent and who it affects.
+- With `audioTranscription` off, the library that sends audio to Google can no longer be loaded. If a future markitdown changes how transcription works, audio and ZIP files are refused until the extension knows about it. We don't know of any version that sent audio with the setting off.
+
+### PDFs
+- PDFs are now read by [LiteParse](https://github.com/run-llama/liteparse), which runs on your computer like markitdown does. In five research papers the old way ran many words together and got half of them right. The new one gets 97%. It also keeps headings and reads columns in order.
+- Tables have improved, but you should still check them. In a test on 7 difficult tables with 473 cells, about half of the cells were in the right place, up from a fifth.
+- Long PDFs are faster. One with 492 pages takes 5 seconds, down from 26.
+- Books are no longer refused for having too many characters. The limit was about 345 pages of plain text.
+- If a PDF came out better before, set `markitdown.pdfEngine` to `markitdown`. markitdown also steps in when LiteParse can't read a file.
+- New setting `markitdown.pdfHeaders`: turn it off to leave out the headers and footers that repeat on each page.
+
+### Added
+- The extension tells you what's missing: scanned pages without text, pictures and charts that were left out, words that ran together, files in a ZIP that couldn't be read.
+- Notebooks keep the text that their cells printed.
+- CSV files with semicolons or tabs become tables.
+- An `.xls` file that is really a web page or a text table is converted as one.
+
+### Fixed
+- Accents in CSV, HTML and XML files that aren't saved as UTF-8 came out as other letters. You get a message when the extension has to guess the encoding.
+- A picture or a sound without text no longer gives an empty Markdown file with a success message. The extension tells you why there is nothing to write. GIF files no longer end with an error.
+- When an update of the Python packages failed, for example with no network, the extension deleted the environment that still worked. A new environment is now built beside the old one and used once it works. Rebuild Environment does the same.
+- An environment whose Python was removed or stopped working is rebuilt on the next conversion.
+- If Python is missing, the extension now points you to a version that works on your system. It could send you to Python 3.15, which has no packages for markitdown yet.
+- Damaged files in a ZIP are named and left out. Before, their raw contents ended up in the Markdown.
+- A converted ZIP no longer shows the full path on your computer, only the file name.
+- The extension tells you when a file is password-protected.
+- On Linux and macOS, a file that would use up the memory is stopped with a message.
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed
@@ -233,28 +266,3 @@ Marketplace; its security hardening ships here as part of 0.3.0.)
 - Large files (>50MB) may take significant time to process
 - Some PDF files with complex layouts may not convert perfectly
 - Audio transcription quality depends on audio clarity and language
-
----
-
-## Release Notes
-
-### Version 0.1.1 - Dependency Fix Release
-This release addresses critical dependency issues that prevented conversion of certain file formats. All users should upgrade to ensure full functionality.
-
-### Version 0.1.0 - Initial Release
-The first public release of MarkItDown for VS Code. This extension brings powerful file conversion capabilities directly into your VS Code workflow, eliminating the need to switch between applications for document conversion tasks.
-
----
-
-## Upcoming Features
-
-- Support for additional file formats (RTF, ODT, etc.)
-- Batch conversion with progress tracking
-- Custom conversion templates
-- Integration with VS Code's built-in diff viewer
-- Conversion history and favorites
-- Cloud storage integration
-
----
-
-For more information, visit the [GitHub repository](https://github.com/BioInfo/vscode-markitdown).

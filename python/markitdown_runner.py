@@ -13,11 +13,18 @@ Two subcommands:
     convert <input_path> <output_path>
         Convert <input_path> to Markdown and write it to <output_path> (UTF-8).
         Paths are passed as argv (the extension spawns Python without a shell,
-        so there is no injection surface). Prints `CHARS:<n>` to stdout where
-        <n> is the number of characters written, so the caller can detect an
-        empty conversion (e.g. an image with no extractable text). Exits 0 on
-        success, 1 with `Error: ...` on stderr on failure.
+        so there is no injection surface). Prints two lines to stdout:
+
+            CHARS:<n>
+            RESULT:{"v": 2, "ok": true, "chars": <n>, "warnings": ["...", ...]}
+
+        <n> is the number of characters written. With 0 no file is written, and
+        a warning says why. Warnings are finished English sentences about what
+        is missing or was guessed. On failure `ok` is false, with `error_type`
+        and `error`, a sentence for the person. Exits 0 on success, 1 with
+        `Error: ...` on stderr on failure.
 """
+import os
 import sys
 
 
@@ -78,43 +85,221 @@ def cmd_check():
         print(f"MarkItDown() instantiation failed: {exc}", file=sys.stderr)
         return 4
 
-    print(raw)
+    print(f"{raw}, {_pdf_reader()}")
     return 0
 
 
-# Container signatures for formats whose converter needs a real file of that
-# type. Without this check, a corrupt .docx falls through to markitdown's
-# plain-text converter and "succeeds" with garbage.
-_ZIP_FORMATS = {".docx", ".pptx", ".xlsx", ".epub"}
+def _pdf_reader():
+    # Without it PDFs are read by markitdown, so an environment that lacks it still works.
+    engine = _sibling("pdf_engine")
+    try:
+        engine.load()
+        return f"LiteParse {engine.VERSION}"
+    except engine.EngineUnavailable as exc:
+        return f"PDFs without LiteParse ({exc})"
+
+
+# Formats read by one converter of markitdown each. When it fails nothing else may
+# try: the plain-text converter would "succeed" with the raw bytes of a damaged file.
+_CONVERTERS = {
+    ".pdf": "PdfConverter", ".docx": "DocxConverter", ".pptx": "PptxConverter", ".xlsx": "XlsxConverter",
+    ".xls": "XlsConverter", ".epub": "EpubConverter", ".msg": "OutlookMsgConverter",
+    ".png": "ImageConverter", ".jpg": "ImageConverter", ".jpeg": "ImageConverter", ".gif": "ImageConverter",
+    ".wav": "AudioConverter", ".mp3": "AudioConverter", ".m4a": "AudioConverter", ".mp4": "AudioConverter",
+}
+_ZIP_FORMATS = {".docx", ".pptx", ".xlsx", ".epub", ".zip"}
 _OLE_FORMATS = {".xls", ".msg"}
 _OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
+_PICTURES = {".png", ".jpg", ".jpeg", ".gif"}
+_MAY_HOLD_SOUND = (".mp3", ".wav", ".m4a", ".mp4", ".zip")
+_SOUNDS = {".mp3", ".wav", ".m4a", ".mp4"}
+# Types whose letters may be stored in different ways. The last row comes only out of ZIP files.
+_TEXT = {".csv", ".json", ".xml", ".html", ".htm", ".ipynb",
+         ".txt", ".md", ".markdown", ".jsonl", ".log", ".yaml", ".yml"}
+
+_MB = 1024 * 1024
+MAX_MEMBER_BYTES = 512 * _MB
+MAX_TOTAL_BYTES = 2048 * _MB
+MAX_ZIP_FILES = 100_000
+MAX_ZIP_DEPTH = 5
+MAX_PDF_BYTES = 1024 * _MB
+MAX_PDF_CHARS = 20_000_000
+MAX_PDF_PAGE_CHARS = 500_000
 
 
-def _check_container(input_path):
-    """Return an error message if the file is not the type its extension claims."""
-    import os
+class Refused(Exception):
+    """A failure with a finished sentence for the person."""
+
+    def __init__(self, error_type, message):
+        super().__init__(message)
+        self.error_type = error_type
+
+
+class Options:
+    def __init__(self, keep_data_uris=False, transcribe=False, pdf_markitdown=False, pdf_drop_headers=False):
+        self.keep_data_uris = keep_data_uris
+        self.transcribe = transcribe
+        self.pdf_markitdown = pdf_markitdown
+        self.pdf_drop_headers = pdf_drop_headers
+        self.zip_depth = 0
+        self.zip_bytes = 0
+
+
+def _sibling(name):
+    """Load a file from this folder. Python runs with -I, which keeps the folder off the import path."""
+    import importlib.util
+
+    if name not in sys.modules:
+        sys.dont_write_bytecode = True  # the extension's folder is not ours to write in
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+        spec = importlib.util.spec_from_file_location(name, path)
+        sys.modules[name] = module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+def _identify(path, ext):
+    """(type to convert it as, warnings). Raises Refused when the file is not what its name says."""
     import zipfile
 
-    ext = os.path.splitext(input_path)[1].lower()
-    if ext in _ZIP_FORMATS and not zipfile.is_zipfile(input_path):
-        return f"This {ext} file is damaged or not really a {ext} (it is not a valid Office/zip container)."
-    with open(input_path, "rb") as fh:
-        head = fh.read(1024)
-    if ext == ".pdf" and b"%PDF" not in head:
-        return "This .pdf file is damaged or not really a PDF (no PDF header)."
+    with open(path, "rb") as fh:
+        head = fh.read(4096)
+    if ext in _ZIP_FORMATS and not zipfile.is_zipfile(path):
+        if ext in (".docx", ".pptx", ".xlsx") and head.startswith(_OLE_MAGIC):
+            if _is_encrypted_office(path):
+                raise Refused("password", f"This {ext} file is protected with a password. Save a copy without the password and convert that.")
+            raise Refused("corrupt", f"This file is named {ext} but is in the old Office format. Open it in Office, save it as {ext} and convert that.")
+        kind = "(it is not a valid ZIP file)" if ext == ".zip" else "(it is not a valid Office/zip container)"
+        raise Refused("corrupt", f"This {ext} file is damaged or not really a {ext} {kind}.")
+    if ext == ".pdf" and b"%PDF" not in head[:1024]:
+        raise Refused("corrupt", "This .pdf file is damaged or not really a PDF (no PDF header).")
     if ext in _OLE_FORMATS and not head.startswith(_OLE_MAGIC):
-        return f"This {ext} file is damaged or not really a {ext}."
-    return None
+        real = _real_xls(path, head) if ext == ".xls" else None
+        if real is None:
+            raise Refused("corrupt", f"This {ext} file is damaged or not really a {ext}.")
+        name = {".xlsx": "a newer Excel file (.xlsx)", ".html": "a web page", ".xml": "an XML file", ".csv": "a text table"}[real]
+        return real, [f"This .xls file is really {name} and was converted as one."]
+    return ext, []
+
+
+def _is_encrypted_office(path):
+    try:
+        import olefile
+
+        with olefile.OleFileIO(path) as ole:
+            return ole.exists("EncryptedPackage")
+    except Exception:
+        return False
+
+
+def _real_xls(path, head):
+    """Many programs export a web page or a text table and name it .xls; Excel opens those."""
+    import zipfile
+
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as archive:
+            return ".xlsx" if "xl/workbook.xml" in archive.namelist() else None
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        head = head[: len(head) // 2 * 2].decode("utf-16", "replace").encode("utf-8")
+    if not head.strip() or any(byte < 32 and byte not in b"\t\r\n\f" for byte in head):
+        return None
+    start = head.lower()
+    if b"<html" in start or b"<table" in start or b"<!doctype html" in start:
+        return ".html"
+    if start.lstrip(b"\xef\xbb\xbf \r\n\t").startswith(b"<?xml"):
+        return ".xml"
+    return ".csv" if any(sep in head for sep in b"\t;,") else None
 
 
 def _emit(result):
     import json
 
-    print("RESULT:" + json.dumps(result))
+    print("RESULT:" + json.dumps({"v": 2, **result}))
+
+
+def _physical_memory():
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def _memory_limit(ext):
+    """2 GB for a PDF (one of 1,968 pages takes 0.35), three quarters of the computer's memory for others.
+
+    A workbook of 23 MB with 4 million cells takes more than 7 GB, so a small fixed limit would stop real files.
+    """
+    limit = (_physical_memory() or 8192 * _MB) * 3 // 4
+    return min(limit, 2048 * _MB) if ext == ".pdf" else limit
+
+
+def _memory_used():
+    """Bytes of memory this process holds, or None where the system does not say (Windows)."""
+    if sys.platform.startswith("linux"):
+        with open("/proc/self/statm") as fh:  # ru_maxrss starts with the memory of VS Code, which started us
+            return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    if sys.platform == "darwin":
+        import resource
+
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return None
+
+
+class _MemoryGuard:
+    """Ends the process with a clear answer when a file takes too much memory.
+
+    macOS ignores memory limits a process sets for itself, and under such a limit on Linux the
+    libraries written in C end without an answer, so a thread looks at the memory in use. Windows
+    has no guard: there the limits below and the time limit of the extension have to do.
+    """
+
+    def __init__(self, limit):
+        import threading
+
+        self._limit = limit
+        self._stopped = threading.Event()
+        self._answer = threading.Lock()
+        self.folder = None
+        if _memory_used() is not None:
+            threading.Thread(target=self._watch, daemon=True).start()
+
+    def _watch(self):
+        while not self._stopped.wait(0.05):
+            if _memory_used() > self._limit:
+                with self._answer:
+                    if self._stopped.is_set():
+                        return
+                    _fail("memory", _too_much_memory(self._limit))
+                    sys.stdout.flush()
+                    if self.folder:
+                        import shutil
+
+                        shutil.rmtree(self.folder, ignore_errors=True)
+                    os._exit(1)
+
+    def stop(self):
+        with self._answer:
+            self._stopped.set()
+
+
+def _too_much_memory(limit=None):
+    size = f"more than {limit / 1024 / _MB:.0f} GB of memory" if limit else "more memory than there is"
+    return f"This file needs {size} to convert, so the conversion was stopped. Split the file into parts and convert those."
+
+
+def _fail(error_type, message):
+    _emit({"ok": False, "error_type": error_type, "error": message})
+    print(f"Error: {message}", file=sys.stderr)
+    return 1
 
 
 def _disable_transcription():
-    """Audio transcription sends audio to Google's speech API; off unless enabled."""
+    """Audio transcription sends audio to Google's speech API; off unless enabled.
+
+    Returns whether it is off for certain. Must run before markitdown is imported.
+    """
+    # The import of the library that talks to Google now fails, wherever markitdown does it.
+    sys.modules["speech_recognition"] = None
     try:
         from markitdown._exceptions import MissingDependencyException
         import markitdown.converters._audio_converter as audio
@@ -123,8 +308,9 @@ def _disable_transcription():
             raise MissingDependencyException("audio transcription disabled")
 
         audio.transcribe_audio = _off
+        return "transcribe_audio" in audio.AudioConverter.convert.__code__.co_names
     except Exception:
-        pass  # layout changed upstream; the setting's doc says transcription may still run
+        return False
 
 
 def _write_output(output_path, text, no_clobber):
@@ -174,40 +360,345 @@ def _write_output(output_path, text, no_clobber):
         raise
 
 
-def cmd_convert(input_path, output_path, keep_data_uris=False, transcribe=False, no_clobber=False):
+def _limits():
+    """markitdown 0.1.10 has limits made for servers: 345 pages of prose were too many. Older ones have none."""
+    limits = {}
     try:
-        problem = _check_container(input_path)
-        if problem:
-            _emit({"ok": False, "error_type": "corrupt", "error": problem})
-            print(f"Error: {problem}", file=sys.stderr)
-            return 1
-        if not transcribe:
-            _disable_transcription()
-        from markitdown import MarkItDown
+        from markitdown._pdf_limits import PdfLimits
 
-        md = MarkItDown()
-        result = md.convert(input_path, keep_data_uris=keep_data_uris)
-        text = result.text_content or ""
-        _write_output(output_path, text, no_clobber)
+        # markitdown reads the pages of ordinary text twice and counts both.
+        limits["pdf_limits"] = PdfLimits(
+            max_input_bytes=MAX_PDF_BYTES, max_chars_per_page=MAX_PDF_PAGE_CHARS,
+            max_total_chars=2 * MAX_PDF_CHARS, max_output_chars=5 * MAX_PDF_CHARS)
+    except (ImportError, TypeError):
+        pass
+    try:
+        from markitdown._archive import ArchiveLimits
+
+        limits["archive_limits"] = ArchiveLimits(
+            max_member_bytes=MAX_MEMBER_BYTES, max_total_bytes=MAX_TOTAL_BYTES, max_entries=MAX_ZIP_FILES,
+            max_compression_ratio=1100.0)  # deflate cannot pack tighter than 1032 to 1
+    except (ImportError, TypeError):
+        pass
+    return limits
+
+
+def _limit_message(text):
+    """markitdown's words for a limit, in plain ones."""
+    member = text.partition(": ")[2]
+    for part, plain in (
+        ("per-page character", f"One page of this PDF holds more than {MAX_PDF_PAGE_CHARS:,} characters, which is the limit."),
+        ("PDF total character", f"This PDF holds more than {MAX_PDF_CHARS:,} characters, which is the limit. Split it into parts and convert those."),
+        ("PDF output character", f"The text of this PDF is longer than {5 * MAX_PDF_CHARS:,} characters, which is the limit. Split it into parts and convert those."),
+        ("PDF input byte", f"This PDF is larger than {MAX_PDF_BYTES // 1024 // _MB} GB, which is the limit. Split it into parts and convert those."),
+        ("member size", f"A part of this file is larger than {MAX_MEMBER_BYTES // _MB} MB, which is the limit: {member}."),
+        ("total expansion", f"This file is larger than {MAX_TOTAL_BYTES // 1024 // _MB} GB when unpacked, which is the limit."),
+    ):
+        if part in text:
+            return plain
+    return f"This file is over a limit of markitdown: {text}."
+
+
+_engines = {}
+
+
+def _engine(kind):
+    """markitdown with all its converters ("any"), or only with those that read one format each ("one")."""
+    if kind not in _engines:
+        import markitdown
+        from markitdown import converters
+
+        if kind == "any":
+            _engines[kind] = markitdown.MarkItDown(**_limits())
+        else:
+            _engines[kind] = markitdown.MarkItDown(enable_builtins=False, **_limits())
+            for name in sorted(set(_CONVERTERS.values())):
+                _engines[kind].register_converter(getattr(converters, name)())
+    return _engines[kind]
+
+
+def _run_markitdown(path, ext, options, charset=None, data=None):
+    import io
+    from markitdown import StreamInfo
+
+    engine = _engine("one" if ext in _CONVERTERS else "any")
+    # The picture converter takes GIF files too; it only does not know their name.
+    info = StreamInfo(extension=".png" if ext == ".gif" else ext or None, charset=charset)
+    if data is None:
+        result = engine.convert_local(path, stream_info=info, keep_data_uris=options.keep_data_uris)
+    else:
+        result = engine.convert_stream(io.BytesIO(data), stream_info=info, keep_data_uris=options.keep_data_uris)
+    return result.text_content or ""
+
+
+def pdf_to_markdown(path, options, name):
+    """(text, warnings) for a PDF. Every PDF comes through here, those inside a ZIP too."""
+    engine = _sibling("pdf_engine")
+    try:
+        if options.pdf_markitdown:
+            engine.refuse_greedy(path)
+        else:
+            text, warnings = engine.convert(path, headers=not options.pdf_drop_headers)
+            print(f"{name}: read by LiteParse {engine.VERSION}", file=sys.stderr)
+            return text, warnings + _count(_sibling("left_out").pdf_text, text)
+    except engine.EngineFailed as exc:
+        refused = Refused({"password": "password", "damaged": "corrupt", "greedy": "limit"}.get(exc.kind, "error"), exc.reason)
+        if not exc.use_markitdown:
+            raise refused from None
+        try:
+            text, warnings = _pdf_with_markitdown(path, options, name, exc.reason)
+        except MemoryError:
+            raise
+        except Exception:
+            raise refused from None
+        return text, ["LiteParse could not read this PDF, so markitdown did. Compare the Markdown with the PDF."] + warnings
+    except MemoryError:
+        raise
+    except Exception as exc:  # LiteParse is not there, or our own code stumbled
+        try:
+            engine.refuse_greedy(path)
+        except engine.EngineFailed as greedy:
+            raise Refused("limit", greedy.reason) from None
+        why = str(exc) if isinstance(exc, engine.EngineUnavailable) else f"{type(exc).__name__}: {exc}"
+        return _pdf_with_markitdown(path, options, name, why)
+    return _pdf_with_markitdown(path, options, name, 'the setting "markitdown.pdfEngine"')
+
+
+def _pdf_with_markitdown(path, options, name, why):
+    left_out = _sibling("left_out")
+    text = _run_markitdown(path, ".pdf", options)
+    print(f"{name}: read by markitdown ({why})", file=sys.stderr)
+    return text, _count(left_out.pdf_pages, path) + left_out.pdf_text(text)
+
+
+def _count(counter, *args):
+    """Counting what is missing never stops a conversion that worked."""
+    try:
+        return counter(*args)
+    except Exception as exc:
+        print(f"Could not check what was left out: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
+
+
+def convert_file(path, ext, options, name):
+    """(text, warnings) for one file called name. An empty text means that there is nothing to write; a warning says why."""
+    if ext == ".zip":
+        _identify(path, ext)
+        return _convert_zip(path, options, name)
+    ext, warnings = _identify(path, ext)
+    left_out = _sibling("left_out")
+    if ext == ".pdf":
+        text, more = pdf_to_markdown(path, options, name)
+    elif ext in _TEXT:
+        text, more = _convert_text(path, ext, options)
+    else:
+        text, more = _run_markitdown(path, ext, options), []
+        if ext in _PICTURES and not text.strip():
+            more = [_picture_facts(path, ext)]
+        elif ext in _SOUNDS and not text.strip():
+            more = ["No speech was recognised in this sound file." if options.transcribe else
+                    'Speech is written down only when the setting "markitdown.audioTranscription" is on. It sends the sound to Google.']
+        elif ext in _ZIP_FORMATS:
+            more = _count(left_out.office, path, ext, text)
+        elif ext == ".msg":
+            more = _count(left_out.mail, path, text)
+    warnings = warnings + more
+    if not text.strip() and not warnings:
+        warnings = ["There is no text in this file."]
+    return text, warnings
+
+
+def _convert_text(path, ext, options):
+    text_files, left_out = _sibling("text_files"), _sibling("left_out")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    charset, warnings, readable = text_files.read_encoding(data, ext)
+    if ext == ".csv":
+        table = text_files.csv_with_commas(readable.decode(charset))
+        if table is not None:
+            charset, readable = "utf-8", table.encode("utf-8")
+    elif ext in (".html", ".htm"):
+        warnings = warnings + _count(left_out.html, readable, options.keep_data_uris)
+    elif ext == ".ipynb":
+        with_results, more = left_out.notebook(readable.decode(charset))
+        warnings = warnings + more
+        if with_results is not None:
+            charset, readable = "utf-8", with_results.encode("utf-8")
+    return _run_markitdown(path, ext, options, charset, None if readable is data else readable), warnings
+
+
+def _picture_facts(path, ext):
+    """Why a picture gives nothing, with what is known about it: size, date and camera."""
+    facts = []
+    try:
+        from PIL import Image
+    except ImportError:
+        return "Text in pictures is not read yet."
+    Image.MAX_IMAGE_PIXELS = None  # only the file's header is read here, however large the picture is
+    try:
+        with Image.open(path) as picture:
+            facts.append(f"{picture.width} x {picture.height} pixels")
+            # For a PNG or GIF this would unpack the whole picture, and cameras write JPEG.
+            exif = picture.getexif() if picture.format in ("JPEG", "MPO") else Image.Exif()
+    except Exception:
+        raise Refused("corrupt", f"This {ext} file is damaged or not really a picture.") from None
+    try:
+        taken = str(exif.get_ifd(0x8769).get(0x9003) or "")[:10].replace(":", "-").strip("\0 -0")
+        maker, model = (str(exif.get(tag) or "").strip("\0 ") for tag in (0x010F, 0x0110))
+        camera = model if model.lower().startswith(maker.lower()) else f"{maker} {model}".strip()
+        facts += ([f"taken on {taken}"] if taken else []) + ([f"with {camera}"] if camera else [])
+    except Exception:
+        pass
+    return f"Text in pictures is not read yet. The picture: {', '.join(facts)}."
+
+
+def _convert_zip(path, options, name):
+    import shutil
+    import tempfile
+    import zipfile
+
+    left_out = _sibling("left_out")
+    if options.zip_depth >= MAX_ZIP_DEPTH:
+        raise Refused("limit", f"ZIP files are opened {MAX_ZIP_DEPTH} deep, not deeper.")
+    sections, warnings, silent, skipped = [], [], [], []
+    folder = tempfile.mkdtemp(prefix="markitdown-")
+    outermost = _guard is not None and _guard.folder is None
+    if outermost:
+        _guard.folder = folder
+    options.zip_depth += 1
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = [m for m in archive.infolist() if not m.is_dir() and not _is_system_file(m.filename)]
+            if len(members) > MAX_ZIP_FILES:
+                raise Refused("limit", f"This ZIP file holds more than {MAX_ZIP_FILES:,} files, which is the limit.")
+            for number, member in enumerate(members):
+                ext = os.path.splitext(member.filename)[1].lower()
+                # The name inside a ZIP is not to be trusted as a path.
+                safe = ext if ext[1:].isalnum() and ext.isascii() and len(ext) < 12 else ""
+                copy = os.path.join(folder, f"member{number}{safe}")
+                try:
+                    _unpack(archive, member, copy, options)
+                    text, more = convert_file(copy, ext, options, member.filename)
+                except MemoryError:
+                    raise
+                except Exception as exc:
+                    skipped.append(f"{member.filename}: {_explain(exc, ext)[1]}")
+                    continue
+                finally:
+                    try:
+                        os.unlink(copy)
+                    except OSError:
+                        pass  # Windows keeps a file that is still open; the folder goes at the end
+                if text.strip():
+                    sections.append(f"## File: {member.filename}\n\n{text.strip()}")
+                    warnings += [f"{member.filename}: {warning}" for warning in more]
+                elif ext in _PICTURES | _SOUNDS:
+                    silent.append(member.filename)
+                else:
+                    skipped.append(f"{member.filename}: {' '.join(more)}")
+    finally:
+        options.zip_depth -= 1
+        shutil.rmtree(folder, ignore_errors=True)
+        if outermost:
+            _guard.folder = None
+    notes = []
+    if len(skipped) == 1:
+        notes = [f"1 file was left out. {skipped[0]}"]
+    elif skipped:
+        notes = [f"{len(skipped):,} files were left out."] + skipped
+    if silent:
+        what = left_out.count(len(silent), "picture or sound", "pictures and sounds")
+        why = "is left out, because it gave no text" if len(silent) == 1 else "are left out, because they gave no text"
+        notes.append(f"{what} {why}: {left_out.names(silent)}.")
+    notes += warnings
+    if not sections:
+        return "", notes or ["This ZIP file is empty."]
+    return "\n\n".join([f"Content from the zip file `{name}`:"] + sections), notes
+
+
+def _is_system_file(name):
+    """Files that macOS and Windows put into a ZIP by themselves."""
+    base = name.replace("\\", "/").rsplit("/", 1)[-1]
+    return name.startswith("__MACOSX/") or base in (".DS_Store", "Thumbs.db", "desktop.ini")
+
+
+def _unpack(archive, member, target, options):
+    import zipfile
+
+    if member.flag_bits & 1:
+        raise Refused("password", "it is protected with a password.")
+    if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise Refused("unsupported", "it is packed in a way that is not read here.")
+    size = 0
+    with archive.open(member) as source, open(target, "wb") as out:
+        while chunk := source.read(_MB):
+            size += len(chunk)
+            options.zip_bytes += len(chunk)
+            if size > MAX_MEMBER_BYTES:
+                raise Refused("limit", f"it is larger than {MAX_MEMBER_BYTES // _MB} MB, which is the limit.")
+            if options.zip_bytes > MAX_TOTAL_BYTES:
+                raise Refused("limit", f"the ZIP file is larger than {MAX_TOTAL_BYTES // 1024 // _MB} GB when unpacked, which is the limit.")
+            out.write(chunk)
+
+
+def _explain(exc, ext):
+    """(error_type, sentence) for whatever a conversion raised."""
+    if isinstance(exc, Refused):
+        return exc.error_type, str(exc)
+    if isinstance(exc, MemoryError):
+        return "memory", _too_much_memory()
+    causes = [attempt.exc_info[1] for attempt in getattr(exc, "attempts", None) or [] if attempt.exc_info] or [exc]
+    for cause in causes:
+        name, text = type(cause).__name__, f"{cause!r}"
+        if isinstance(cause, MemoryError):
+            return "memory", _too_much_memory()
+        if name == "MissingDependencyException":
+            return "missing_dependency", f'A part that reads {ext} files is missing. Run "MarkItDown: Rebuild Environment".'
+        if "LimitExceeded" in name:
+            return "limit", _limit_message(str(cause))
+        if ext == ".pdf" and "PDFPasswordIncorrect" in text or ext == ".xls" and "encrypted" in text:
+            return "password", f"This {ext} file is protected with a password. Save a copy without the password and convert that."
+    if isinstance(exc, OSError) and ext not in _CONVERTERS:
+        return "error", str(exc)
+    if type(exc).__name__ == "UnsupportedFormatException" and ext not in _CONVERTERS:
+        return "unsupported", "Files of this type are not converted."
+    first = causes[0]
+    reason = f"{type(first).__name__}: {first}".splitlines()[0][:100]
+    if type(exc).__name__ == "FileConversionException" and ext in _CONVERTERS and ext not in _SOUNDS:
+        return "corrupt", f"This {ext} file could not be read. It is probably damaged. ({reason})"
+    if type(exc).__name__ == "FileConversionException":
+        return "conversion", f"This {ext} file could not be converted. ({reason})"
+    return "error", str(exc) or reason
+
+
+_guard = None
+
+
+def cmd_convert(input_path, output_path, no_clobber=False, **choices):
+    global _guard
+    ext = os.path.splitext(input_path)[1].lower()
+    _guard = _MemoryGuard(_memory_limit(ext))
+    try:
+        options = Options(**choices)
+        if not options.transcribe and not _disable_transcription() and input_path.lower().endswith(_MAY_HOLD_SOUND):
+            return _fail("error", (
+                "The installed markitdown is newer than this extension knows, so audio transcription "
+                "could not be switched off for certain. Nothing was converted or sent."
+            ))
+        text, warnings = convert_file(input_path, ext, options, os.path.basename(input_path))
+        _guard.stop()
         chars = len(text.strip())
+        if chars:
+            _write_output(output_path, text, no_clobber)
         print(f"CHARS:{chars}")
-        _emit({"ok": True, "chars": chars})
+        _emit({"ok": True, "chars": chars, "warnings": warnings})
         return 0
     except FileExistsError:
-        msg = f"{output_path} already exists"
-        _emit({"ok": False, "error_type": "exists", "error": msg})
-        print(f"Error: {msg}", file=sys.stderr)
-        return 1
+        _guard.stop()
+        return _fail("exists", f"{output_path} already exists")
     except Exception as exc:
-        name = type(exc).__name__
-        kind = {
-            "UnsupportedFormatException": "unsupported",
-            "MissingDependencyException": "missing_dependency",
-            "FileConversionException": "conversion",
-        }.get(name, "error")
-        _emit({"ok": False, "error_type": kind, "error": f"{exc}"})
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
+        _guard.stop()
+        return _fail(*_explain(exc, ext))
 
 
 def main(argv):
@@ -220,15 +711,17 @@ def main(argv):
     if sub == "convert":
         flags = {a for a in argv[1:] if a.startswith("--")}
         paths = [a for a in argv[1:] if not a.startswith("--")]
-        unknown = flags - {"--keep-data-uris", "--transcribe", "--no-clobber"}
+        unknown = flags - {"--keep-data-uris", "--transcribe", "--no-clobber", "--pdf-markitdown", "--pdf-drop-headers"}
         if len(paths) != 2 or unknown:
-            print("Error: convert [--keep-data-uris] [--transcribe] [--no-clobber] <input_path> <output_path>", file=sys.stderr)
+            print("Error: convert [--keep-data-uris] [--transcribe] [--no-clobber] [--pdf-markitdown] [--pdf-drop-headers] <input_path> <output_path>", file=sys.stderr)
             return 2
         return cmd_convert(
             paths[0], paths[1],
             keep_data_uris="--keep-data-uris" in flags,
             transcribe="--transcribe" in flags,
             no_clobber="--no-clobber" in flags,
+            pdf_markitdown="--pdf-markitdown" in flags,
+            pdf_drop_headers="--pdf-drop-headers" in flags,
         )
     print(f"Error: unknown subcommand '{sub}'", file=sys.stderr)
     return 2

@@ -7,6 +7,9 @@ export interface MarkitdownConfig {
     outputDirectory: string;
     keepDataUris: boolean;
     audioTranscription: boolean;
+    /** `markitdown`, or anything else for LiteParse. */
+    pdfEngine: string;
+    pdfHeaders: boolean;
     conversionTimeoutSeconds: number;
 }
 
@@ -16,6 +19,8 @@ const DEFAULTS: MarkitdownConfig = {
     outputDirectory: '',
     keepDataUris: false,
     audioTranscription: false,
+    pdfEngine: 'liteparse',
+    pdfHeaders: true,
     conversionTimeoutSeconds: 600,
 };
 
@@ -39,6 +44,8 @@ export class ConfigurationManager {
             outputDirectory: pick('outputDirectory').trim(),
             keepDataUris: pick('keepDataUris'),
             audioTranscription: pick('audioTranscription'),
+            pdfEngine: pick('pdfEngine'),
+            pdfHeaders: pick('pdfHeaders'),
             conversionTimeoutSeconds: timeout > 0 ? timeout : DEFAULTS.conversionTimeoutSeconds,
         };
     }

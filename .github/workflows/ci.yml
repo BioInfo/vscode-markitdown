@@ -46,7 +46,7 @@ jobs:
         run: npm run test:vscode
 
   # Goes green when every dependency ships wheels for the newest Python. Then
-  # raise NEWEST_WITH_WHEELS in src/python/pythonVersion.ts.
+  # raise newestWithWheels in src/python/pythonVersion.ts.
   newest-python-canary:
     runs-on: ubuntu-latest
     continue-on-error: true

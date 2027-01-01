@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 
+import { pythonDownload } from '../python/pythonVersion';
 import { categorize, ErrorCategory, MarkitdownError, notificationText } from './errorCategory';
 
 export { ErrorCategory, EnvironmentError, ConversionError, categorize } from './errorCategory';
@@ -84,18 +85,20 @@ export class ErrorHandler {
         const message = notificationText(error);
 
         switch (error.category) {
-            case ErrorCategory.EnvironmentMissing:
-                vscode.window.showErrorMessage(message, 'Show Output', 'Rebuild Environment', 'Install Python')
+            case ErrorCategory.EnvironmentMissing: {
+                const download = pythonDownload();
+                vscode.window.showErrorMessage(message, 'Show Output', 'Rebuild Environment', ...(download ? [download.label] : []))
                     .then(selection => {
                         if (selection === 'Show Output') {
                             this.outputChannel.show();
                         } else if (selection === 'Rebuild Environment') {
                             vscode.commands.executeCommand('markitdown.rebuildEnvironment');
-                        } else if (selection === 'Install Python') {
-                            vscode.env.openExternal(vscode.Uri.parse('https://www.python.org/downloads/'));
+                        } else if (download && selection === download.label) {
+                            vscode.env.openExternal(vscode.Uri.parse(download.url));
                         }
                     });
                 break;
+            }
             
             case ErrorCategory.UnsupportedFormat:
             case ErrorCategory.CorruptInput:

@@ -79,7 +79,7 @@ with zipfile.ZipFile(os.path.join(folder, "other.docx"), "w") as z:
     z.writestr("notes.txt", "hello")
 text, answer = convert(os.path.join(folder, "other.docx"))
 check(text is None and answer["error_type"] == "corrupt", f"a ZIP file named .docx: {answer}")
-# A damaged list of contents: is_zipfile says yes, and opening it fails. The message stays the one for damaged files.
+# A damaged list of contents. Up to Python 3.13 is_zipfile says yes, and opening it fails; from 3.14 on it says no. Both messages say damaged.
 with open(os.path.join(fixtures, "plain.docx"), "rb") as fh:
     data = fh.read()
 at = data.index(b"PK\x01\x02")
@@ -87,9 +87,12 @@ damaged = data[:at] + b"XXXX" + data[at + 4:]
 path = os.path.join(folder, "damaged.docx")
 with open(path, "wb") as fh:
     fh.write(damaged)
-check(zipfile.is_zipfile(path), "control: it still looks like a ZIP file")
+opens = sys.version_info < (3, 14)
+check(zipfile.is_zipfile(path) == opens, "control: it looks like a ZIP file to an older Python only")
+DAMAGED = ("This .docx file could not be read. It is probably damaged." if opens
+           else "This .docx file is damaged or not really a .docx (it is not a valid Office/zip container).")
 text, answer = convert(path)
-check(text is None and answer["error_type"] == "corrupt" and "probably damaged" in answer["error"], f"a damaged .docx: {answer}")
+check(text is None and answer["error_type"] == "corrupt" and DAMAGED in answer["error"], f"a damaged .docx: {answer}")
 with zipfile.ZipFile(os.path.join(folder, "holds.zip"), "w") as z:
     z.writestr("fine.txt", "river")
     z.writestr("bad.docx", damaged)
@@ -97,7 +100,7 @@ with zipfile.ZipFile(os.path.join(folder, "holds.zip"), "w") as z:
 text, answer = convert(os.path.join(folder, "holds.zip"))
 said = " ".join(answer.get("warnings", []))
 check(text and "river" in text, "the rest of the ZIP converts")
-check("bad.docx: This .docx file could not be read. It is probably damaged." in said, f"a damaged .docx inside a ZIP: {said}")
+check(f"bad.docx: {DAMAGED}" in said, f"a damaged .docx inside a ZIP: {said}")
 check("bad: Files of this type are not converted." in said and "Bad magic" not in said.partition("bad: ")[2], f"and one without a type: {said}")
 
 # Text under a name that says nothing to us is text. What is neither is left out and named.

@@ -1,0 +1,3 @@
+cobble 0.1.4, by Michael Williamson, https://github.com/mwilliamson/python-cobble
+
+Its package names the licence "BSD" and holds no text of it; neither does its repository.

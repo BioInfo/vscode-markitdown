@@ -3,8 +3,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import './find-files-test.mjs';
 import './environment-test.mjs';
+import './front-file-test.mjs';
 import './messages-test.mjs';
+import './own-process-test.mjs';
+import './own-result-test.mjs';
+import './which-way-test.mjs';
 
 const require = createRequire(import.meta.url);
 const { parsePythonVersion, isSupportedPython, hasKnownWheels, rankByWheels, UV_PYTHON,
@@ -95,7 +100,7 @@ test('every menu clause lists exactly the supported extensions', () => {
         .filter(m => m.command === 'markitdown.convertFile' && /resourceExtname/.test(m.when));
     assert.ok(fileMenus.length >= 2, 'expected explorer and editor-title menus');
     for (const m of fileMenus) {
-        const listed = m.when.match(/\(([^)]+)\)/)[1].split('|').sort();
+        const listed = m.when.match(/resourceExtname =~ [^(]*\(([^)]+)\)/)[1].split('|').sort();
         assert.deepEqual(listed, [...SUPPORTED_EXTENSIONS].sort(), `menu clause out of sync: ${m.when}`);
     }
 });
@@ -195,13 +200,75 @@ test('a missing venv interpreter under a path with spaces is an environment erro
     assert.equal(r.category, ErrorCategory.EnvironmentMissing);
 });
 
-test('killAllChildren stops a running child (used on deactivate)', { skip: process.platform === 'win32' }, async () => {
-    const { killAllChildren } = require('../out/python/process.js');
-    const running = runProcess(node, ['-e', 'setTimeout(()=>{}, 60000)'], { timeoutMs: 30000 });
+/** A copy of the module of its own: closing it ends it for good. */
+function ownProcessModule() {
+    const file = require.resolve('../out/python/process.js');
+    const before = require.cache[file];
+    delete require.cache[file];
+    const own = require(file);
+    require.cache[file] = before;
+    return own;
+}
+const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('stop: closing the window ends what runs, and nothing starts after it', { skip: process.platform === 'win32' }, async () => {
+    const own = ownProcessModule();
+    const running = own.runProcess(node, ['-e', 'setTimeout(()=>{}, 60000)'], { timeoutMs: 30000 });
     await new Promise(r => setTimeout(r, 200));
-    killAllChildren();
-    const r = await running;
-    assert.equal(r.exitCode, -1);
+    own.killAllChildren();
+    await assert.rejects(running, own.ProcessCancelledError); // no exit code: the caller would take it for a failed install
+    await assert.rejects(own.runProcess(node, ['-e', ''], { timeoutMs: 10000 }), own.ProcessCancelledError);
+    own.allowChildren(); // activate() in the same process
+    assert.equal((await own.runProcess(node, ['-e', ''], { timeoutMs: 10000 })).exitCode, 0);
+});
+
+for (const how of ['cancel', 'timeout']) {
+    test(`stop: a ${how} answers when the program has ended, not before`, { skip: process.platform === 'win32' }, async () => {
+        let pid = 0;
+        const ac = new AbortController();
+        // It cleans up for 0.7 s after it was asked to stop.
+        const run = runProcess(node, ['-e', 'process.on("SIGTERM", () => setTimeout(() => process.exit(), 700)); setInterval(()=>{}, 1000); console.log(process.pid)'],
+            { timeoutMs: how === 'timeout' ? 1500 : 30000, signal: ac.signal, onOutput: text => { pid = Number(text); if (how === 'cancel') { ac.abort(); } } });
+        await assert.rejects(run, how === 'timeout' ? ProcessTimeoutError : ProcessCancelledError);
+        assert.ok(pid > 0);
+        assert.equal(isAlive(pid), false);
+    });
+}
+
+test('stop: a program that does not end is ended, and the answer comes', { skip: process.platform === 'win32', timeout: 15000 }, async () => {
+    let pid = 0;
+    const ac = new AbortController();
+    const run = runProcess(node, ['-e', 'process.on("SIGTERM", () => {}); setInterval(()=>{}, 1000); console.log(process.pid)'],
+        { timeoutMs: 30000, signal: ac.signal, onOutput: text => { pid = Number(text); ac.abort(); } });
+    const started = Date.now();
+    await assert.rejects(run, ProcessCancelledError);
+    assert.ok(Date.now() - started < 8000);
+    assert.equal(isAlive(pid), false);
+});
+
+test('stop: Windows without taskkill still ends the program', { skip: process.platform === 'win32' }, async () => {
+    const before = Object.getOwnPropertyDescriptor(process, 'platform');
+    const root = process.env.SystemRoot;
+    const ac = new AbortController();
+    let pid = 0;
+    try {
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        process.env.SystemRoot = '/no/such/folder';
+        const run = runProcess(node, ['-e', 'setInterval(()=>{}, 1000); console.log(process.pid)'],
+            { timeoutMs: 30000, signal: ac.signal, onOutput: text => { pid = Number(text); ac.abort(); } });
+        await assert.rejects(run, ProcessCancelledError);
+        assert.ok(pid > 0);
+        assert.equal(isAlive(pid), false);
+    } finally {
+        Object.defineProperty(process, 'platform', before);
+        if (root === undefined) { delete process.env.SystemRoot; } else { process.env.SystemRoot = root; }
+        if (pid > 0 && isAlive(pid)) { process.kill(pid, 'SIGKILL'); }
+    }
+});
+
+test('stop: a very long time limit is no limit of a millisecond', async () => {
+    const r = await runProcess(node, ['-e', 'setTimeout(()=>{}, 300)'], { timeoutMs: 9999999 * 1000 });
+    assert.equal(r.exitCode, 0);
 });
 
 // --------------------------------------------------------- environment info
@@ -220,7 +287,7 @@ test('environment info creates the storage folder its commands run in', async ()
         const manager = new PythonEnvironmentManager(
             { globalStorageUri: { fsPath: storage }, extensionPath: tmp }, { log() {}, append() {} });
         const info = await manager.describeEnvironment();
-        assert.match(info, /not built yet/);
+        assert.match(info, /not built/);
         assert.ok(fs.existsSync(storage), 'storage folder was not created');
     } finally {
         Module._load = load;

@@ -34,6 +34,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         if: matrix.uv
       - run: npm ci
+      # Python and the PDF reader in WebAssembly, which the extension brings along.
+      - run: npm run engine
       # Compile, lint, plain-Node unit tests, runner functional tests.
       - run: npm test
       # Inside a real VS Code: builds the environment with pip (no uv on the

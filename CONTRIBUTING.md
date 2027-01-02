@@ -27,24 +27,27 @@ npm run test:vscode
 | `npm run compile` | Compiles the TypeScript into `out/` |
 | `npm run lint` | Runs ESLint |
 | `npm run test:unit` | Tests that need neither VS Code nor Python |
-| `npm run test:functional` | Builds a Python environment in `.test-venv` and converts the files in `test-files/fixtures/` |
-| `npm test` | All of the above |
+| `npm run engine` | Downloads the Python and the libraries that the extension brings along, checks their hashes and puts them in `engine/parts/` |
+| `npm run test:functional` | Runs `npm run engine`, builds a Python environment in `.test-venv` and converts the files in `test-files/fixtures/` |
+| `npm test` | Compiles, lints and runs both kinds of tests |
 | `npm run test:vscode` | Downloads VS Code and runs the extension in it. On Linux without a display, put `xvfb-run -a` in front |
 
-The first run downloads the Python packages, which takes a few minutes. To try the extension by hand, open the folder in VS Code and press `F5`.
+The first run downloads the Python packages, which takes a few minutes. To try the extension by hand, run `npm run engine` once, open the folder in VS Code and press `F5`.
 
 ## Where the code is
 
 | Path | What it does |
 |---|---|
 | `src/extension.ts` | The commands, folders and batches |
-| `src/conversion/` | Converts one file, picks the output name, reports the result |
+| `src/conversion/` | Decides whether a file needs an installed Python, converts it, picks the output name, reports the result |
+| `src/python/ownProcess.ts`, `src/python/builtIn.ts` | Start the process that converts without an installed Python, and talk to it |
+| `engine/` | What runs in that process: Python and the PDF reader, both in WebAssembly |
 | `src/python/environmentManager.ts` | Finds Python or uv, builds and updates the environment |
 | `src/python/process.ts` | Runs child processes with timeouts and cancellation |
 | `src/config/configurationManager.ts` | Reads the settings |
 | `src/formats.ts` | The list of file types. The menus in `package.json` repeat it, and a test compares the two |
 | `src/utils/` | Sorts errors and shows the messages |
-| `python/` | Calls markitdown. The tests use the same files |
+| `python/` | Calls markitdown, in both kinds of Python. The tests use the same files |
 | `scripts/` | The tests that run without VS Code |
 
 ## Pull requests

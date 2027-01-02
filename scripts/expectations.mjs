@@ -50,6 +50,7 @@ const TEXT = {
     },
     'deck.pptx': { lines: ['# Deck Title', 'Bullet one', 'Bullet two'] },
     'sheet.xlsx': { lines: ['| Name | Score |', '| Alice | 95 |', '| Bob | 88 |'] },
+    'awkward.xlsx': { lines: ['| Zip | Sum | State | Note | Count |', '| 02134 | 1234567.891 | N/A | a\\|b | 5 |', '| 00501 | 98765432101234 | open | one<br>two |  |'] },
     'sales.xls': {
         lines: [
             '## Ventes', '| Ville | Unités | Prix |', '| Orléans | 41 | 19.5 |', '| Besançon | 7 | 22.25 |', '| Nîmes | 130 | 18.75 |',

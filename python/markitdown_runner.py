@@ -109,6 +109,8 @@ _CONVERTERS = {
 }
 _ZIP_FORMATS = {".docx", ".pptx", ".xlsx", ".epub", ".zip"}
 _OLE_FORMATS = {".xls", ".msg"}
+# The folder inside the file that says which of them it is, and what to call it.
+_OFFICE = {".docx": ("word/", "a Word file (.docx)"), ".pptx": ("ppt/", "a PowerPoint file (.pptx)"), ".xlsx": ("xl/", "an Excel file (.xlsx)")}
 _OLE_MAGIC = bytes.fromhex("D0CF11E0A1B11AE1")
 _PICTURES = {".png", ".jpg", ".jpeg", ".gif"}
 _MAY_HOLD_SOUND = (".mp3", ".wav", ".m4a", ".mp4", ".zip")
@@ -164,6 +166,10 @@ def _identify(path, ext):
 
     with open(path, "rb") as fh:
         head = fh.read(4096)
+    if ext in _OFFICE:
+        real = _real_office(path)
+        if real not in (None, ext):
+            return real, [f"This {ext} file is really {_OFFICE[real][1]} and was converted as one."]
     if ext in _ZIP_FORMATS and not zipfile.is_zipfile(path):
         if ext in (".docx", ".pptx", ".xlsx") and head.startswith(_OLE_MAGIC):
             if _is_encrypted_office(path):
@@ -180,6 +186,53 @@ def _identify(path, ext):
         name = {".xlsx": "a newer Excel file (.xlsx)", ".html": "a web page", ".xml": "an XML file", ".csv": "a text table"}[real]
         return real, [f"This .xls file is really {name} and was converted as one."]
     return ext, []
+
+
+def _real_office(path):
+    """The type of a Word, PowerPoint or Excel file by what is in it; None when it is none of them."""
+    import zipfile
+
+    if not zipfile.is_zipfile(path):
+        return None
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+    except (zipfile.BadZipFile, OSError, ValueError, NotImplementedError):
+        return None  # damaged: the converter says so in its own place
+    found = [ext for ext, (folder, _) in _OFFICE.items() if any(name.startswith(folder) for name in names)]
+    return found[0] if len(found) == 1 else None
+
+
+def _type_of(path, ext):
+    """The type of a file out of a ZIP when its name does not tell: none, or one we don't know. `ext` when nothing is found."""
+    import mimetypes
+
+    if ext in _CONVERTERS or ext in _TEXT or ext in (".zip", ".rss", ".atom"):
+        return ext
+    # Without what this computer has added, so that it is the same everywhere.
+    kind = mimetypes.MimeTypes().guess_type("name" + ext)[0] or ""
+    if kind.startswith("text/") or kind.endswith(("xml", "json")):
+        return ext  # markitdown goes by the name
+    with open(path, "rb") as fh:
+        head = fh.read(4096)
+    if head.startswith(b"%PDF"):
+        return ".pdf"
+    if head.startswith(_OLE_MAGIC):
+        try:
+            import olefile
+
+            with olefile.OleFileIO(path) as ole:
+                return ".msg" if ole.exists("__properties_version1.0") else ".xls" if ole.exists("Workbook") or ole.exists("Book") else ext
+        except Exception:
+            return ext
+    real = _real_office(path)
+    if real or not head.strip():
+        return real or ext
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        head = head[: len(head) // 2 * 2].decode("utf-16", "replace").encode("utf-8")
+    if any(byte < 32 and byte not in b"\t\r\n\f\x1b" for byte in head):
+        return ext
+    return ".html" if head.lower().lstrip(b"\xef\xbb\xbf \r\n\t").startswith((b"<!doctype html", b"<html")) else ".txt"
 
 
 def _is_encrypted_office(path):
@@ -313,45 +366,76 @@ def _disable_transcription():
         return False
 
 
-def _write_output(output_path, text, no_clobber):
+# How a line ends in the result: as this system does it. engine/main.mjs sets it, because Python for WebAssembly does not know the system.
+NEWLINE = None
+
+
+def _write_output(output_path, text, no_clobber, part=None):
     """Write UTF-8 text atomically, keeping the target's permissions.
 
     no_clobber: fail with FileExistsError rather than replace an existing file
     (os.link is atomic and refuses an existing name). A symlinked target is
     written through, so the link survives.
+    part: the name of the unfinished file. Who ends this process by force removes it.
     """
     import os
     import shutil
+    import signal
     import tempfile
 
     if os.path.islink(output_path) and not no_clobber:
-        with open(output_path, "w", encoding="utf-8") as fh:
+        with open(output_path, "w", encoding="utf-8", newline=NEWLINE) as fh:
             fh.write(text)
         return
 
     directory = os.path.dirname(os.path.abspath(output_path))
-    fd, tmp = tempfile.mkstemp(dir=directory, suffix=".md.tmp")
+    if part:
+        tmp = os.path.join(directory, os.path.basename(part))
+        fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    else:
+        fd, tmp = tempfile.mkstemp(dir=directory, suffix=".md.tmp")
+
+    before = signal.getsignal(signal.SIGTERM)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        if os.path.exists(output_path):
-            shutil.copymode(output_path, tmp)
-        else:
-            umask = os.umask(0)
-            os.umask(umask)
-            os.chmod(tmp, 0o666 & ~umask)
-        if no_clobber:
-            try:
-                os.link(tmp, output_path)
-            except FileExistsError:
-                raise
-            except OSError:
-                # File system without hard links (FAT, some network shares).
-                with open(output_path, "x", encoding="utf-8") as fh:
-                    fh.write(text)
-            os.unlink(tmp)
-        else:
-            os.replace(tmp, output_path)
+        # Cancel ends this process with SIGTERM: as an exit, so that the clean-up below runs. Only
+        # here: a conversion must end at once. (Windows ends a program without asking it.)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline=NEWLINE) as fh:
+                fh.write(text)
+            if os.path.exists(output_path):
+                shutil.copymode(output_path, tmp)
+            else:
+                umask = os.umask(0)
+                os.umask(umask)
+                os.chmod(tmp, 0o666 & ~umask)
+            if no_clobber:
+                try:
+                    os.link(tmp, output_path)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    # File system without hard links (FAT, some network shares).
+                    try:
+                        fh = open(output_path, "x", encoding="utf-8", newline=NEWLINE)
+                    except FileExistsError:
+                        raise  # a file of somebody else: never removed
+                    try:
+                        with fh:
+                            fh.write(text)
+                    except BaseException:
+                        # A result that can't be written to its end is removed,
+                        # but never a file this process did not make.
+                        try:
+                            os.unlink(output_path)
+                        except OSError:
+                            pass
+                        raise
+                os.unlink(tmp)
+            else:
+                os.replace(tmp, output_path)
+        finally:
+            signal.signal(signal.SIGTERM, before)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -414,6 +498,24 @@ def _engine(kind):
             _sibling("cells").install(_xlsx_converter)
         except ImportError:  # no pandas, or a later markitdown has moved its module: only Excel is touched
             pass
+        try:
+            from markitdown.converters import _markdownify
+
+            _sibling("tidy").install(_markdownify)
+        except (ImportError, AttributeError):  # a later markitdown has changed the class: tables stay as it makes them
+            pass
+        try:
+            from markitdown.converters import _markdownify
+
+            _sibling("tidy").install_picture_links(_markdownify)
+        except (ImportError, AttributeError):  # a later markitdown has changed the class: pictures stay as it makes them
+            pass
+        try:
+            from markitdown.converters import _pptx_converter
+
+            _sibling("tidy").install_pptx_pictures(_pptx_converter)
+        except (ImportError, AttributeError):  # a later markitdown has changed the converter: PowerPoint pictures stay as it makes them
+            pass
 
         if kind == "any":
             _engines[kind] = markitdown.MarkItDown(**_limits())
@@ -429,6 +531,9 @@ def _run_markitdown(path, ext, options, charset=None, data=None):
     from markitdown import StreamInfo
 
     engine = _engine("one" if ext in _CONVERTERS else "any")
+    # Inside a book (an EPUB) every picture link that is not to the web is dead; the same
+    # is true of an EPUB inside a ZIP, which comes through here too.
+    _sibling("tidy").in_book(ext == ".epub")
     # The picture converter takes GIF files too; it only does not know their name.
     info = StreamInfo(extension=".png" if ext == ".gif" else ext or None, charset=charset)
     if data is None:
@@ -466,8 +571,15 @@ def pdf_to_markdown(path, options, name):
             engine.refuse_greedy(path)
         except engine.EngineFailed as greedy:
             raise Refused("limit", greedy.reason) from None
-        why = str(exc) if isinstance(exc, engine.EngineUnavailable) else f"{type(exc).__name__}: {exc}"
-        return _pdf_with_markitdown(path, options, name, why)
+        if isinstance(exc, engine.EngineUnavailable):
+            return _pdf_with_markitdown(path, options, name, str(exc))
+        why = f"{type(exc).__name__}: {exc}"
+        try:
+            return _pdf_with_markitdown(path, options, name, why)
+        except Exception as second:
+            if _explain(second, ".pdf")[0] != "missing_dependency":
+                raise
+            raise Refused("error", f"This PDF could not be read. ({why})") from None  # the package we ship has no second reader
     return _pdf_with_markitdown(path, options, name, 'the setting "markitdown.pdfEngine"')
 
 
@@ -585,6 +697,10 @@ def _convert_zip(path, options, name):
                 copy = os.path.join(folder, f"member{number}{safe}")
                 try:
                     _unpack(archive, member, copy, options)
+                    real = _type_of(copy, ext)
+                    if real != ext:
+                        ext = real
+                        os.rename(copy, copy := os.path.join(folder, f"member{number}{ext}"))
                     text, more = convert_file(copy, ext, options, member.filename)
                 except MemoryError:
                     raise
@@ -681,7 +797,7 @@ def _explain(exc, ext):
 _guard = None
 
 
-def cmd_convert(input_path, output_path, no_clobber=False, **choices):
+def cmd_convert(input_path, output_path, no_clobber=False, part=None, **choices):
     global _guard
     ext = os.path.splitext(input_path)[1].lower()
     _guard = _MemoryGuard(_memory_limit(ext))
@@ -696,7 +812,7 @@ def cmd_convert(input_path, output_path, no_clobber=False, **choices):
         _guard.stop()
         chars = len(text.strip())
         if chars:
-            _write_output(output_path, text, no_clobber)
+            _write_output(output_path, text, no_clobber, part)
         print(f"CHARS:{chars}")
         _emit({"ok": True, "chars": chars, "warnings": warnings})
         return 0
@@ -717,10 +833,12 @@ def main(argv):
         return cmd_check()
     if sub == "convert":
         flags = {a for a in argv[1:] if a.startswith("--")}
+        part = next((a for a in flags if a.startswith("--part=")), None)
+        flags.discard(part)
         paths = [a for a in argv[1:] if not a.startswith("--")]
         unknown = flags - {"--keep-data-uris", "--transcribe", "--no-clobber", "--pdf-markitdown", "--pdf-drop-headers"}
         if len(paths) != 2 or unknown:
-            print("Error: convert [--keep-data-uris] [--transcribe] [--no-clobber] [--pdf-markitdown] [--pdf-drop-headers] <input_path> <output_path>", file=sys.stderr)
+            print("Error: convert [--keep-data-uris] [--transcribe] [--no-clobber] [--pdf-markitdown] [--pdf-drop-headers] [--part=NAME] <input_path> <output_path>", file=sys.stderr)
             return 2
         return cmd_convert(
             paths[0], paths[1],
@@ -729,6 +847,7 @@ def main(argv):
             no_clobber="--no-clobber" in flags,
             pdf_markitdown="--pdf-markitdown" in flags,
             pdf_drop_headers="--pdf-drop-headers" in flags,
+            part=part and part.partition("=")[2],
         )
     print(f"Error: unknown subcommand '{sub}'", file=sys.stderr)
     return 2

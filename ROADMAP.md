@@ -4,9 +4,7 @@ What's planned for MarkItDown for VS Code, roughly in this order. There are no d
 
 ## Next
 
-- **A report after converting a folder.** Which file gave which result, what was skipped and why. An output folder that keeps the subfolders of the source.
-- **Convert the open file.** Convert the open PDF or picture from the Command Palette. `~` and `${workspaceFolder}` in the output folder.
-- **Setup without Python.** The extension asks once, then fetches a pinned and checked copy of [uv](https://docs.astral.sh/uv/), which brings its own Python.
+- **A report after converting a folder.** Which file gave which result.
 - **Text from scans and pictures**, read on your computer.
 - **Pictures from documents** saved beside the Markdown, with links that work.
 

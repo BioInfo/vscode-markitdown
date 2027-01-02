@@ -65,7 +65,7 @@ function oldEnvironment(t, stub) {
     const newWindow = () => new PythonEnvironmentManager(
         { globalStorageUri: { fsPath: dir }, extensionPath: dir }, new ErrorHandler());
     return { dir, python, newWindow, calls: () => fs.readFileSync(calls, 'utf8').trim().split('\n'), callsFile: calls,
-        folders: () => fs.readdirSync(dir).filter(n => /venv/.test(n) && !n.endsWith('.lock')).sort() };
+        folders: () => fs.readdirSync(dir).filter(n => /^(markitdown-venv|venv-)/.test(n) && !n.includes('.lock')).sort() };
 }
 /** Only these programs exist for the extension: { python3: {stub}, uv: 'shell text' }. */
 function onlyPrograms(t, env, programs) {
@@ -465,4 +465,340 @@ test('the button leads to a Python that works here', async () => {
     new ErrorHandler().handleError(new EnvironmentError('No Python.'), 'test');
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual(opened, download ? [download.url] : []);
+});
+
+// ---- MD-20, the lock and the folders: several windows set up in the same moment.
+
+const lockOf = env => path.join(env.dir, 'markitdown-venv.lock');
+/** Another window's lock: alive, and fresh. */
+function takeLock(env, owner = {}) {
+    fs.mkdirSync(lockOf(env));
+    fs.writeFileSync(path.join(lockOf(env), 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), id: 'another window', time: Date.now(), ...owner }));
+}
+const lockOwner = env => { try { return JSON.parse(fs.readFileSync(path.join(lockOf(env), 'owner.json'), 'utf8')).id; } catch { return null; } };
+/** Runs `before(call, path)` ahead of every removal or renaming of the lock. */
+function watchLock(t, env, before) {
+    for (const call of ['rm', 'rename', 'rmdir']) {
+        const real = fs.promises[call];
+        t.mock.method(fs.promises, call, async function (target, ...rest) {
+            if (target === lockOf(env)) { before(call); }
+            return real.call(fs.promises, target, ...rest);
+        });
+    }
+}
+const DEAD = 2 ** 30; // no system gives this process number
+/** Finished environments in folders with these names, the first one in use. */
+function finished(env, ...names) {
+    for (const name of names) { fs.cpSync(path.join(env.dir, 'markitdown-venv'), path.join(env.dir, name), { recursive: true }); }
+    fs.writeFileSync(path.join(env.dir, 'active-environment'), names[0]);
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('setup lock: a lock released at the moment of the look is no stale lock', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    takeLock(env);
+    const read = fs.promises.readFile;
+    let released = false, planted = false;
+    t.mock.method(fs.promises, 'readFile', async (file, ...rest) => {
+        if (!released && String(file).startsWith(lockOf(env))) { released = true; fs.rmSync(lockOf(env), { recursive: true }); }
+        return read.call(fs.promises, file, ...rest);
+    });
+    // A third window takes the lock right before this one would clear the place.
+    watchLock(t, env, () => { if (released && !planted && !fs.existsSync(lockOf(env))) { planted = true; takeLock(env, { id: 'a third window' }); } });
+    const setup = env.newWindow().initialize();
+    await until('the look at the lock', () => released);
+    await pause(300);
+    assert.ok(!planted || lockOwner(env) === 'a third window', 'the lock of a third window was taken away');
+    assert.equal(planted, false, 'there was nothing to clear');
+    await setup;
+    assert.equal(installs(env), 1);
+});
+
+test('setup lock: of two windows that clear a stale lock, one wins', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    takeLock(env, { pid: DEAD, id: 'a dead window' });
+    let swapped = false;
+    // Another window was faster: it has cleared the stale lock and holds its own.
+    watchLock(t, env, () => { if (!swapped) { swapped = true; fs.rmSync(lockOf(env), { recursive: true }); takeLock(env); } });
+    const setup = env.newWindow().initialize();
+    await until('the clearing', () => swapped);
+    await pause(300);
+    assert.equal(lockOwner(env), 'another window');
+    assert.ok(!fs.existsSync(env.callsFile) || installs(env) === 0, 'it waits');
+    fs.rmSync(lockOf(env), { recursive: true });
+    await setup;
+});
+
+test('setup lock: a lock moved aside never stays behind', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    takeLock(env, { pid: DEAD, id: 'a dead window' });
+    const real = fs.promises.rename;
+    let step = 0;
+    t.mock.method(fs.promises, 'rename', async (from, to) => {
+        // A faster window holds the lock by the time it is moved, and a third one takes the place before the way back.
+        if (from === lockOf(env) && step === 0) { step = 1; fs.rmSync(lockOf(env), { recursive: true }); takeLock(env); }
+        if (to === lockOf(env) && step === 1) { step = 2; takeLock(env, { id: 'a third window' }); }
+        return real.call(fs.promises, from, to);
+    });
+    const setup = env.newWindow().initialize();
+    await until('the way back', () => step === 2);
+    await pause(300);
+    assert.equal(lockOwner(env), 'a third window');
+    assert.deepEqual(fs.readdirSync(env.dir).filter(n => n.includes('.lock')), ['markitdown-venv.lock']);
+    fs.rmSync(lockOf(env), { recursive: true });
+    await setup;
+});
+
+test('setup lock: a mark that cannot be written ends the build', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    const real = fs.promises.writeFile;
+    let tries = 0;
+    t.mock.method(fs.promises, 'writeFile', async (file, ...rest) => {
+        if (path.basename(String(file)).startsWith('building-')) {
+            if (++tries > 3) { return; } // or a build that goes on for ever would stop this test
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        return real.call(fs.promises, file, ...rest);
+    });
+    await assert.rejects(env.newWindow().rebuild(), /no space left/);
+    assert.equal(tries, 1);
+});
+
+test('setup lock: a window gives back only its own lock', { skip }, async t => {
+    const env = oldEnvironment(t, { pip: '/bin/sleep 0.5' });
+    const setup = env.newWindow().initialize();
+    await until('the install', () => fs.existsSync(env.callsFile) && installs(env) === 1);
+    fs.rmSync(lockOf(env), { recursive: true }); // taken while this computer slept
+    takeLock(env);
+    await setup;
+    assert.equal(lockOwner(env), 'another window');
+});
+
+test('setup lock: a folder that is being built is never cleared away, whoever holds the lock', { skip }, async t => {
+    const env = oldEnvironment(t, { pip: '/bin/sleep 1' });
+    const building = env.newWindow().initialize();
+    await until('the install', () => fs.existsSync(env.callsFile) && installs(env) === 1);
+    const folder = env.folders().find(n => n !== 'markitdown-venv');
+    assert.ok(fs.existsSync(path.join(env.dir, `building-${folder}`)), 'the mark stands beside the folder');
+    fs.rmSync(lockOf(env), { recursive: true });
+    await env.newWindow().removeUnused();
+    assert.ok(env.folders().includes(folder), 'the folder is still there');
+    await building;
+    assert.equal(fs.readFileSync(path.join(env.dir, 'active-environment'), 'utf8'), folder);
+    assert.ok(!fs.existsSync(path.join(env.dir, `building-${folder}`)), 'the mark goes with the end of the build');
+});
+
+test('setup lock: what a build that died left behind is cleared away', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    finished(env, 'venv-used1', 'venv-dead1', 'venv-old1');
+    const long = Date.now() - 30 * 24 * 3600 * 1000;
+    for (const [name, pid, time] of [['venv-dead1', DEAD, Date.now()], ['venv-old1', process.pid, long]]) { // the second number was given to another program
+        const mark = path.join(env.dir, `building-${name}`);
+        fs.writeFileSync(mark, JSON.stringify({ pid, host: os.hostname(), time }));
+        fs.utimesSync(mark, time / 1000, time / 1000);
+    }
+    await env.newWindow().removeUnused();
+    assert.deepEqual(fs.readdirSync(env.dir).filter(n => /dead1|old1/.test(n)), []);
+    assert.ok(env.folders().includes('venv-used1'));
+    assert.deepEqual(fs.readdirSync(env.dir).filter(n => n.startsWith('building-')), [], 'the clean-up leaves no mark of its own');
+});
+
+test('setup lock: an environment that has just become the active one is not removed', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    finished(env, 'venv-used1', 'venv-new1');
+    const list = fs.promises.readdir;
+    let looks = 0;
+    t.mock.method(fs.promises, 'readdir', async (dir, ...rest) => {
+        const names = await list.call(fs.promises, dir, ...rest);
+        // Another window switches right after the list under the lock was read.
+        if (dir === env.dir && ++looks === 2) { fs.writeFileSync(path.join(env.dir, 'active-environment'), 'venv-new1'); }
+        return names;
+    });
+    await env.newWindow().removeUnused();
+    assert.equal(looks >= 2, true);
+    assert.ok(env.folders().includes('venv-new1'));
+});
+
+test('setup lock: two builds in the same millisecond get a folder each', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    await env.newWindow().rebuild();
+    const first = fs.readFileSync(path.join(env.dir, 'active-environment'), 'utf8');
+    await env.newWindow().rebuild();
+    const second = fs.readFileSync(path.join(env.dir, 'active-environment'), 'utf8');
+    assert.notEqual(second, first);
+    assert.ok(second.length <= 'markitdown-venv'.length, 'Windows limits the length of a path');
+    const names = await Promise.all([env.newWindow().newVenv(), env.newWindow().newVenv()]); // without a lock
+    assert.notEqual(names[0], names[1]);
+});
+
+test('setup lock: a lock whose time is being renewed right now is held', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    takeLock(env);
+    fs.writeFileSync(path.join(lockOf(env), 'owner.json'), ''); // emptied, and not yet filled again
+    fs.utimesSync(lockOf(env), Date.now() / 1000 - 120, Date.now() / 1000 - 120);
+    const setup = env.newWindow().initialize();
+    await pause(400);
+    const kept = fs.existsSync(path.join(lockOf(env), 'owner.json'));
+    fs.rmSync(lockOf(env), { recursive: true, force: true });
+    await setup;
+    assert.ok(kept, 'the lock of a living window was taken away');
+});
+
+test('setup lock: a time still being written at the end does not leave the lock behind', { skip }, async t => {
+    const env = oldEnvironment(t, { pip: '/bin/sleep 0.5' });
+    const beats = [];
+    const every = globalThis.setInterval;
+    t.mock.method(globalThis, 'setInterval', (fn, ms, ...rest) => { beats.push(fn); return every(fn, ms, ...rest); });
+    const setup = env.newWindow().initialize();
+    await until('the install', () => fs.existsSync(env.callsFile) && installs(env) === 1);
+    const real = fs.promises.writeFile;
+    let slow = 0, written = 0;
+    t.mock.method(fs.promises, 'writeFile', async (file, ...rest) => {
+        if (path.basename(String(file)) !== 'owner.json') { return real.call(fs.promises, file, ...rest); }
+        slow++;
+        await real.call(fs.promises, file, '');
+        await pause(1500);
+        await real.call(fs.promises, file, ...rest).catch(() => undefined);
+        written++;
+    });
+    for (const beat of beats) { beat(); }
+    await until('the renewal', () => slow > 0);
+    await setup;
+    await until('the end of the renewal', () => written === slow);
+    assert.equal(fs.existsSync(lockOf(env)), false);
+});
+
+test('setup lock: a stale lock that cannot be moved at once is tried again', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    takeLock(env, { pid: DEAD, id: 'a dead window' });
+    const real = fs.promises.rename;
+    let refused = 0;
+    t.mock.method(fs.promises, 'rename', async (from, to) => {
+        // Windows refuses this while another window reads the file in it.
+        if (from === lockOf(env) && ++refused === 1) { throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); }
+        return real.call(fs.promises, from, to);
+    });
+    await env.newWindow().rebuild();
+    assert.equal(refused, 2);
+    assert.equal(installs(env), 1);
+});
+
+test('setup lock: an empty mark counts while it is young, not for ever', { skip }, async t => {
+    const env = oldEnvironment(t, {});
+    finished(env, 'venv-used1', 'venv-young1', 'venv-torn1');
+    for (const name of ['venv-young1', 'venv-torn1']) { fs.writeFileSync(path.join(env.dir, `building-${name}`), ''); }
+    const long = Date.now() / 1000 - 30 * 24 * 3600;
+    fs.utimesSync(path.join(env.dir, 'building-venv-torn1'), long, long); // what a full disk left
+    await env.newWindow().removeUnused();
+    assert.deepEqual(fs.readdirSync(env.dir).filter(n => /torn1|young1/.test(n)).sort(), ['building-venv-young1', 'venv-young1']);
+});
+
+/** A cancel button: `cancel()` presses it. */
+function button() {
+    const listeners = new Set();
+    const token = { isCancellationRequested: false, onCancellationRequested: fn => { listeners.add(fn); return { dispose: () => listeners.delete(fn) }; } };
+    return { token, cancel() { token.isCancellationRequested = true; for (const fn of listeners) { fn(); } } };
+}
+
+// Each step of the setup hangs in turn, and Cancel ends it there.
+for (const [step, hangs, old] of [
+    ['the check of a good environment', { check: '/bin/sleep 20' }, false],
+    ['the search for Python', { version: '3.12.1"; /bin/sleep 20; echo "' }, true],
+    ['the search for uv', {}, true],
+    ['the first start', { check: '/bin/sleep 20' }, true],
+]) {
+    test(`setup stop: Cancel works during ${step}`, { skip, timeout: 15000 }, async t => {
+        const env = oldEnvironment(t, {});
+        if (!old) {
+            await env.newWindow().initialize();
+            const active = fs.readFileSync(path.join(env.dir, 'active-environment'), 'utf8');
+            fakePython(path.join(env.dir, active, 'bin', 'python'), env.callsFile, hangs);
+        } else {
+            fakePython(env.python, env.callsFile, hangs);
+        }
+        if (step.endsWith('uv')) {
+            const bin = path.join(env.dir, '.local', 'bin');
+            fs.mkdirSync(bin, { recursive: true });
+            fs.writeFileSync(path.join(bin, 'uv'), `#!/bin/sh\necho "uv $*" >> "${env.callsFile}"\n/bin/sleep 20\n`, { mode: 0o755 });
+            const before = { PATH: process.env.PATH, HOME: process.env.HOME };
+            Object.assign(process.env, { PATH: '/nowhere', HOME: env.dir });
+            t.after(() => Object.assign(process.env, before));
+            settings.useUv = true;
+            t.after(() => { settings.useUv = false; });
+        }
+        fs.writeFileSync(env.callsFile, '');
+        const reports = [];
+        const { token, cancel } = button();
+        const setup = env.newWindow().initialize({ report: r => reports.push(r.message) }, token);
+        const wanted = { 'the check of a good environment': ' check', 'the search for Python': '--version', 'the search for uv': 'uv --version', 'the first start': ' check' }[step];
+        await until('the step', () => fs.readFileSync(env.callsFile, 'utf8').includes(wanted));
+        // A shell that is starting its next program in this very millisecond misses the signal, and then the hard kill after 5 s ends it.
+        await pause(100);
+        const pressed = Date.now();
+        cancel();
+        await assert.rejects(setup, { name: 'ProcessCancelledError' });
+        assert.ok(Date.now() - pressed < 3000, 'at once');
+        assert.ok(reports.length > 0, 'the notification had a text');
+        const calls = fs.readFileSync(env.callsFile, 'utf8');
+        await pause(300);
+        assert.equal(fs.readFileSync(env.callsFile, 'utf8'), calls, 'nothing starts after it');
+        assert.equal(fs.existsSync(lockOf(env)), false);
+    });
+}
+
+test('setup stop: a living window that slept keeps its lock', { skip, timeout: 20000 }, async t => {
+    const env = oldEnvironment(t, {});
+    const before = { ...TIMEOUTS };
+    t.after(() => Object.assign(TIMEOUTS, before));
+    TIMEOUTS.lockWatch = 2500;
+    const old = Date.now() - 3600 * 1000;
+    takeLock(env, { time: old });
+    const setup = env.newWindow().initialize();
+    await pause(1200);
+    assert.equal(lockOwner(env), 'another window', 'its time is old only because the computer slept');
+    fs.writeFileSync(path.join(lockOf(env), 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), id: 'another window', time: Date.now() }));
+    await pause(3000);
+    assert.equal(lockOwner(env), 'another window', 'it goes on');
+    // Now its number belongs to another program, and the time stands still.
+    fs.writeFileSync(path.join(lockOf(env), 'owner.json'), JSON.stringify({ pid: process.pid, host: os.hostname(), id: 'another window', time: old }));
+    await setup;
+    assert.equal(installs(env), 1);
+});
+
+test('setup stop: the clean-up does not wait for a lock that has to be watched', { skip, timeout: 10000 }, async t => {
+    const env = oldEnvironment(t, {});
+    finished(env, 'venv-used1', 'venv-left1');
+    takeLock(env, { time: Date.now() - 3600 * 1000 });
+    const started = Date.now();
+    await env.newWindow().removeUnused();
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(lockOwner(env), 'another window');
+    assert.ok(env.folders().includes('venv-left1'));
+});
+
+test('setup stop: a folder that is being deleted does not make the wait spin, and Cancel works', { skip, timeout: 15000 }, async t => {
+    const env = oldEnvironment(t, {});
+    const mkdir = fs.promises.mkdir;
+    let tries = 0;
+    // Windows: the folder is there for mkdir and gone for everything else.
+    t.mock.method(fs.promises, 'mkdir', async (dir, ...rest) => {
+        if (dir !== lockOf(env)) { return mkdir.call(fs.promises, dir, ...rest); }
+        if (++tries > 2000) { return mkdir.call(fs.promises, dir, ...rest); } // or this test would never end
+        throw Object.assign(new Error('EEXIST: file already exists'), { code: 'EEXIST' });
+    });
+    const { token, cancel } = button();
+    const setup = env.newWindow().initialize(undefined, token);
+    const ended = setup.then(() => 'built', error => error.name);
+    await pause(1000);
+    cancel();
+    assert.equal(await ended, 'ProcessCancelledError');
+    assert.ok(tries < 60, `${tries} tries in a second`);
+});
+
+test('setup lock: windows that start together build once', { skip }, async t => {
+    const env = oldEnvironment(t, { pip: '/bin/sleep 0.3' });
+    await Promise.all([1, 2, 3].map(() => env.newWindow().initialize()));
+    assert.equal(installs(env), 1);
 });

@@ -27,8 +27,14 @@ const DEFAULTS: MarkitdownConfig = {
 export class ConfigurationManager {
     private static readonly SECTION = 'markitdown';
 
-    public getConfiguration(): MarkitdownConfig {
-        const config = vscode.workspace.getConfiguration(ConfigurationManager.SECTION);
+    /**
+     * The settings that count for `resource`, when it is given: a value somebody
+     * has set for the user or the workspace stays, and in a workspace with
+     * several folders a value in a folder's own settings counts for that
+     * folder's files.
+     */
+    public getConfiguration(resource?: vscode.Uri): MarkitdownConfig {
+        const config = vscode.workspace.getConfiguration(ConfigurationManager.SECTION, resource);
         const pick = <K extends keyof MarkitdownConfig>(key: K): MarkitdownConfig[K] => {
             const value = config.get<MarkitdownConfig[K]>(key, DEFAULTS[key]);
             if (typeof value !== typeof DEFAULTS[key]) {

@@ -67,6 +67,9 @@ def failure(path):
 assert engine._pages([4]) == "page 4"
 assert engine._pages([4, 5]) == "pages 4 and 5"
 assert engine._pages([6, 5, 4, 9]) == "pages 4 to 6 and 9"
+for dollars in ("$$", "a $$ b", "$$x$$", "$$$", "rated $$ or $$$, from $5 to $9", "$", "$$\\alpha$$"):
+    engine._escape_prices(dollars)  # two in a row ended the whole PDF: "string index out of range"
+assert engine._escape_prices("$$x$$") == "$$x$$", "a formula between two dollars stays"
 prices = "between $3 (low) and x$ (high)"
 assert engine._escape_prices(prices) == "between \\$3 (low) and x\\$ (high)", engine._escape_prices(prices)
 for same in ("It costs $5, that costs $10 more.", "the state $h_{t}$ costs $5 and $x$ too", "$\\alpha =0.3$ of $10^{6}$"):

@@ -5,7 +5,35 @@ All notable changes to the "MarkItDown" extension will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0] - 2027-01-02
+
+### Changed
+- **MarkItDown works right after installing, and you don't need Python any more.** Files convert offline from the first one on, with nothing to set up. The download is now about 32 MB.
+  - If you come from version 0.5, your Python environment stays in use. If it stops working, files convert without it.
+  - If you come from 0.4 or older, your files convert without Python from now on.
+  - You still need Python for speech in audio files, for `pdfEngine: markitdown` and for very large workbooks. If `pythonPath` is set, that Python is used. VS Code versions before 1.82 need Python too.
+- **With `overwriteExisting` on, a conversion no longer replaces another file's result**, or a `report-1.md` you wrote yourself. A `report.md` of your own beside `report.pdf` is still replaced. To keep results apart, some now get another name or folder:
+  - `report.pdf` and `report.docx` in one folder become `report.pdf.md` and `report.docx.md`.
+  - With `outputDirectory` set, your subfolders are kept there. If that folder is a full path or outside the workspace folder, each workspace folder gets a subfolder with its name. Two projects with the same folder name need different output folders.
+  - Results with the old names stay where they are. With `overwriteExisting` off, names and folders don't change.
+- **In a workspace with several folders, each folder's own settings now count for its files.** VS Code ignored them before. This includes `audioTranscription`, which sends audio to Google's speech service. Your user and workspace settings still count where a folder has none of its own.
+
+### Fixed
+- **In 0.5.0 and 0.5.1, a PDF with more than 1,000 pages was cut off after page 1,000, and no message said so.** It now converts to the last page. If you converted one with either version, convert it again. This includes PDFs inside a ZIP file.
+- In 0.5.0 and 0.5.1, words could run together in a PDF with `$$` in its text. If you were told that words came out without spaces, convert that file again.
+- **Convert to Markdown** in the Command Palette converts the file you're looking at, including a PDF or a notebook. Before, those opened a file dialog.
+- A file with unsaved changes was converted without them. Now you're asked whether to save first.
+- When you convert a folder, you're told what was left out: a folder that couldn't be read, a link to a folder, or a selected file of the wrong type. "Show Details" gives the reason for each. A link to a file is now converted. Before, it was skipped and you weren't told.
+- Word's lock files (`~$plan.docx`) and the Mac's `._plan.pdf` are skipped. Before, they were reported as damaged.
+- You can cancel the search for files in a large folder. Before converting more than 25 files, it tells you how many there are of each type.
+- A picture that was left out no longer leaves a dead link. You get its description, such as `[Picture: A red field]`, or `[Picture]` when it has none.
+- A `|` in a table from Word, PowerPoint or a web page moved the rest of the row one column over. It now stays in its cell.
+- `outputDirectory` can start with `~` or `${workspaceFolder}`. Before, `~/notes` made a folder called `~`.
+- A file that can't be converted is refused before the setup starts.
+- A Word, PowerPoint or Excel file with the wrong ending still converts, and now you're told what it really is, such as a Word file called `plan.xlsx`.
+- On Windows, Cancel could leave an unfinished `.md.tmp` file behind.
+- When Python is used, Cancel works in every step of its setup, and several VS Code windows can set it up at the same time.
+- A very long `conversionTimeoutSeconds`, such as 9999999, stopped every conversion at once.
 
 ## [0.5.1] - 2027-01-01
 

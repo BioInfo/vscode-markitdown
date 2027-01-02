@@ -11,6 +11,7 @@
  *   node scripts/functional-test.mjs            # build venv if needed, run
  *   MARKITDOWN_TEST_VENV=/path node ...         # reuse an existing venv
  *   node scripts/functional-test.mjs --keep     # keep venv between runs (default)
+ *   node scripts/functional-test.mjs --only cells   # one test written in Python, with all it says
  *
  * Keep MARKITDOWN_SPEC in sync with src/python/environmentManager.ts.
  */
@@ -135,6 +136,14 @@ function main() {
 
   const py = setupVenv();
   const tmp = mkdtempSync(path.join(tmpdir(), 'mid-fn-'));
+  const only = process.argv.indexOf('--only');
+  if (only > 0) {
+    const script = path.join(__dirname, `${process.argv[only + 1]}-test.py`);
+    if (!existsSync(script)) fail(`no such test: ${script}`);
+    const r = run(py, [script, RUNNER, tmp], { stdio: ['ignore', 'pipe', 'inherit'] });
+    if (r.stdout.trim()) console.log(r.stdout.trim());
+    process.exit(r.status === 0 && r.stdout.trim().endsWith('ok') ? 0 : 1);
+  }
   const results = [];
 
   results.push(...coverageGaps());
@@ -165,7 +174,15 @@ function main() {
   for (const script of readdirSync(__dirname).filter(f => f.endsWith('-test.py'))) {
     const r = run(py, [path.join(__dirname, script), RUNNER, mkdtempSync(path.join(tmp, 'py-'))]);
     const ok = r.status === 0 && r.stdout.trim().endsWith('ok');
-    results.push({ fixture: script, ok, detail: ok ? 'ok' : (r.stderr || r.stdout).trim().split('\n').slice(-1)[0] });
+    results.push({ fixture: script, ok, detail: ok ? 'ok' : (r.stdout.match(/^WRONG.*/gm)?.slice(0, 6).join(' | ') || (r.stderr || r.stdout).trim().split('\n').slice(-1)[0]) });
+  }
+
+  // What we bring along, built by `npm run engine`.
+  for (const script of ['engine-parts-test.mjs', 'engine-test.mjs']) {
+    const r = run(process.execPath, [path.join(__dirname, script), py, tmp]);
+    const ok = r.status === 0 && r.stdout.trim().endsWith('ok');
+    const wrong = r.stdout.split('\n').filter(line => line.startsWith('WRONG'));
+    results.push({ fixture: script, ok, detail: ok ? 'ok' : (wrong.slice(0, 4).join(' | ') || r.stderr.slice(-400)) });
   }
 
   {

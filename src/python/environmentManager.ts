@@ -2,12 +2,14 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
+import { randomUUID } from 'crypto';
 import { ErrorHandler, EnvironmentError, ConversionError } from '../utils/errorHandler';
 import {
     parsePythonVersion, isSupportedPython, supportedRange, rankByWheels, hasKnownWheels, installFailure, whyNoPackages,
     thisSystem, parseSystem, System, SYSTEM_QUERY, UV_PYTHON,
 } from './pythonVersion';
 import { runProcess, ProcessResult, ProcessTimeoutError, ProcessCancelledError } from './process';
+import { ConversionOptions, ConversionResult, convertArgs, howItEnded, readLine, resultLine, stoppedAfter, toAbortSignal, withoutResult } from './runner';
 
 /**
  * markitdown install spec.
@@ -50,6 +52,8 @@ export const TIMEOUTS = {
     check: 60000,
     /** The first start compiles every module, often under a virus scanner. */
     firstCheck: 5 * 60 * 1000,
+    /** An old lock time stands still this long while this window watches it, then it is stale. */
+    lockWatch: 45000,
 };
 const LOCK_STALE_MS = 5 * 60 * 1000; // owner.json is refreshed every 30s while held
 const LOCK_HEARTBEAT_MS = 30000;
@@ -62,6 +66,8 @@ const VENV_FOLDER = /^(markitdown-venv|venv-[a-z0-9]+)(\.old)?$/;
 /** Holds one file for each conversion that runs from this environment. */
 const IN_USE_DIR = '.in-use';
 const IN_USE_MAX_MS = 24 * 60 * 60 * 1000;
+/** Written beside a folder while a window builds it, so no clean-up takes it away. */
+const BUILDING_PREFIX = 'building-';
 /** Windows with 0.4.x still open leave no such file, so its environment stays this long after the switch. */
 const LEGACY_GRACE_MS = 60 * 60 * 1000;
 
@@ -75,51 +81,24 @@ const describe = (c: PythonCommand) => [c.cmd, ...c.args].join(' ');
 
 type Progress = vscode.Progress<{ message?: string; increment?: number }>;
 
-export interface ConversionOptions {
-    keepDataUris: boolean;
-    transcribeAudio: boolean;
-    pdfWithMarkitdown: boolean;
-    pdfHeaders: boolean;
-    /** Fail instead of replacing an existing output file. */
-    noClobber: boolean;
-    timeoutMs: number;
-    token?: vscode.CancellationToken;
-}
-
-export interface ConversionResult {
-    /** Number of (trimmed) characters written to the output file. */
-    chars: number;
-    /** Finished sentences about what is missing or was guessed. */
-    warnings: string[];
-    /** What Python and its libraries printed beside the result. */
-    stderr: string;
-}
-
-function resultLine(result: ProcessResult): string | undefined {
-    return result.stdout.split(/\r?\n/).reverse().find(l => l.startsWith('RESULT:'));
-}
-
-function howItEnded(result: ProcessResult): string {
-    return result.exitCode === -1 ? `it was killed (${result.signal ?? 'signal'})` : `exit code ${result.exitCode}`;
-}
-
-/** Bridge a VS Code cancellation token to an AbortSignal. Call dispose() when done. */
-function toAbortSignal(token?: vscode.CancellationToken): { signal?: AbortSignal; dispose: () => void } {
-    if (!token) { return { dispose: () => undefined }; }
-    const controller = new AbortController();
-    if (token.isCancellationRequested) {
-        controller.abort();
-        return { signal: controller.signal, dispose: () => undefined };
-    }
-    const listener = token.onCancellationRequested(() => controller.abort());
-    return { signal: controller.signal, dispose: () => listener.dispose() };
-}
-
 interface Probe {
     candidate: PythonCommand;
     version: [number, number] | null;
     system: System;
 }
+
+/** What owner.json of the environment lock holds. */
+interface LockOwner {
+    pid: number;
+    /** Absent in the locks 0.5.1 wrote. */
+    host?: string;
+    /** Absent in the locks 0.5.1 wrote. */
+    id?: string;
+    time: number;
+}
+
+/** What the look at the lock found. `watch`: the owner whose time stands still would have to be watched (TIMEOUTS.lockWatch). */
+type LockLook = { state: 'held'; watch: LockOwner | null } | { state: 'gone' } | { state: 'stale'; owner: LockOwner | null };
 
 /** `slow` is no answer in time, which says nothing about the environment. */
 type Check = 'works' | 'slow' | 'broken';
@@ -163,14 +142,21 @@ export class PythonEnvironmentManager {
 
     public async initialize(progress?: Progress, token?: vscode.CancellationToken): Promise<void> {
         await fs.promises.mkdir(this.storageDir, { recursive: true });
-        // Fast path: a healthy, current environment needs no lock.
-        if (!await this.isReady()) {
-            await this.withLock(progress, token, async () => {
-                if (await this.isReady()) {
-                    return; // another window finished it while we waited
-                }
-                await this.buildEnvironment(progress, token);
-            });
+        const abort = toAbortSignal(token);
+        try {
+            progress?.report({ message: 'Checking the environment…' });
+            // Fast path: a healthy, current environment needs no lock.
+            if (!await this.isReady(abort.signal)) {
+                await this.withLock(progress, token, async () => {
+                    if (await this.isReady(abort.signal)) {
+                        return; // another window finished it while we waited
+                    }
+                    await this.buildEnvironment(progress, token);
+                });
+            }
+            if (abort.signal?.aborted) { throw new ProcessCancelledError(); }
+        } finally {
+            abort.dispose();
         }
         void this.removeUnused();
     }
@@ -195,14 +181,14 @@ export class PythonEnvironmentManager {
         lines.push(`Environment: ${venv}`);
         if (!fs.existsSync(venvPython)) {
             lines.push(fs.existsSync(venv)
-                ? 'Status: its Python was removed (a new environment is built on the next conversion)'
-                : 'Status: not built yet (it is created on first conversion)');
+                ? 'Status: its Python was removed (a new environment is built when a file needs Python)'
+                : 'Status: not built (only files that need Python use one)');
         } else {
             const version = await this.queryVersion({ cmd: venvPython, args: [] }).catch(() => null);
             lines.push(`Python: ${version ? version.join('.') : 'did not run'}`);
             const check = await this.runPython(venvPython, [this.runnerPath, 'check'], TIMEOUTS.check).catch(() => null);
             lines.push(`markitdown: ${check?.exitCode === 0 ? check.stdout.trim() : 'not working'}`);
-            lines.push(`Stamp current: ${(await this.readStamp(venv)) === ENV_STAMP ? 'yes' : 'no (upgrades on next conversion)'}`);
+            lines.push(`Stamp current: ${(await this.readStamp(venv)) === ENV_STAMP ? 'yes' : 'no (a new one is built when a file needs Python)'}`);
         }
         const uv = await this.findUv();
         lines.push(`uv: ${uv ?? 'not found (installs use pip)'}`);
@@ -227,22 +213,14 @@ export class PythonEnvironmentManager {
     }
 
     private async runConverter(inputPath: string, outputPath: string, opts: ConversionOptions): Promise<ProcessResult> {
-        const args = [this.runnerPath, 'convert'];
-        if (opts.keepDataUris) { args.push('--keep-data-uris'); }
-        if (opts.transcribeAudio) { args.push('--transcribe'); }
-        if (opts.pdfWithMarkitdown) { args.push('--pdf-markitdown'); }
-        if (!opts.pdfHeaders) { args.push('--pdf-drop-headers'); }
-        if (opts.noClobber) { args.push('--no-clobber'); }
-        // Paths go as argv to a spawned process (no shell): no injection surface.
-        args.push(inputPath, outputPath);
+        const args = [this.runnerPath, ...convertArgs(inputPath, outputPath, opts)];
 
         const abort = toAbortSignal(opts.token);
         try {
             return await this.usingActive(python => this.runPython(python, args, opts.timeoutMs, abort.signal));
         } catch (error) {
             if (error instanceof ProcessTimeoutError) {
-                throw new Error(`Stopped after ${Math.round(opts.timeoutMs / 1000)}s. ` +
-                    'For very large files, raise "markitdown.conversionTimeoutSeconds".');
+                throw stoppedAfter(opts.timeoutMs);
             }
             throw error;
         } finally {
@@ -253,40 +231,50 @@ export class PythonEnvironmentManager {
     private async readResult(result: ProcessResult): Promise<ConversionResult> {
         const line = resultLine(result);
         if (!line) {
-            const why = howItEnded(result);
-            this.log(`Converter produced no result (${why}). stderr:\n${result.stderr}`);
+            this.log(`Converter produced no result (${howItEnded(result)}). stderr:\n${result.stderr}`);
             await this.throwIfBroken();
-            throw new Error(`The converter stopped without a result (${why}). See the MarkItDown output channel.`);
+            throw withoutResult(result);
         }
-        const parsed = JSON.parse(line.slice('RESULT:'.length)) as
-            { ok: boolean; chars?: number; warnings?: string[]; error_type?: string; error?: string };
-        if (!parsed.ok) {
+        try {
+            return readLine(line, result.stderr);
+        } catch (error) {
             // Also a file's own text can hold these words, so `check` decides.
-            if (parsed.error_type === 'missing_dependency' || /No module named|cannot import name|DLL load failed/i.test(parsed.error ?? '')) {
+            if (error instanceof ConversionError
+                && (error.errorType === 'missing_dependency' || /No module named|cannot import name|DLL load failed/i.test(error.message))) {
                 await this.throwIfBroken();
             }
-            throw new ConversionError(parsed.error ?? 'Conversion failed', parsed.error_type ?? 'error');
+            throw error;
         }
-        return { chars: parsed.chars ?? 0, warnings: parsed.warnings ?? [], stderr: result.stderr };
     }
 
     // ------------------------------------------------------------ readiness
 
-    /** The active environment carries the current stamp and passes `check`, or is too slow to say. */
-    private async isReady(): Promise<boolean> {
+    /** The active environment carries the current stamp. Starts no program. */
+    public async hasEnvironment(): Promise<boolean> {
         const venv = await this.activeVenv();
         if (!fs.existsSync(this.venvPython(venv))) { return false; }
-        if (!this.keepOld && ((await this.readStamp(venv)) !== ENV_STAMP || await this.liteparseIsDue(venv))) { return false; }
-        return (await this.check(venv)) !== 'broken';
+        return this.keepOld || ((await this.readStamp(venv)) === ENV_STAMP && !await this.liteparseIsDue(venv));
     }
 
-    private async check(venv: string): Promise<Check> {
+    /** The active environment passes `check`, or is too slow to say. */
+    public async works(signal?: AbortSignal): Promise<boolean> {
+        const works = (await this.check(await this.activeVenv(), signal)) !== 'broken';
+        if (works) { void this.removeUnused(); }
+        return works;
+    }
+
+    private async isReady(signal?: AbortSignal): Promise<boolean> {
+        return await this.hasEnvironment() && (await this.check(await this.activeVenv(), signal)) !== 'broken';
+    }
+
+    private async check(venv: string, signal?: AbortSignal): Promise<Check> {
         try {
-            const check = await this.runPython(this.venvPython(venv), [this.runnerPath, 'check'], TIMEOUTS.check);
+            const check = await this.runPython(this.venvPython(venv), [this.runnerPath, 'check'], TIMEOUTS.check, signal);
             if (check.exitCode === 0) { return 'works'; }
             this.log(`The environment does not work (exit code ${check.exitCode}): ${lastLines(check.stderr)}`);
             return 'broken';
         } catch (error) {
+            if (error instanceof ProcessCancelledError) { throw error; } // Cancel is not "broken"
             this.log(`Checking the environment: ${error instanceof Error ? error.message : error}`);
             return error instanceof ProcessTimeoutError ? 'slow' : 'broken';
         }
@@ -328,12 +316,66 @@ export class PythonEnvironmentManager {
     }
 
     /**
-     * A folder for a new environment. The name is never used twice: a cancelled
-     * installer can write for some seconds more. It is no longer than
-     * markitdown-venv, because Windows limits the length of a path.
+     * A folder for a new environment. Before the folder is made, a `building-`
+     * mark goes beside it in the storage folder, so that two windows never get
+     * one name: only EEXIST means the next millisecond; any other error, such
+     * as a full disk, ends the build with that error. The name stays no longer
+     * than markitdown-venv, because Windows limits the length of a path. A
+     * mark is written only with `withMark`: the `.old` name of a clean-up must
+     * NOT get one, or each clean-up leaves a living one behind.
      */
-    private newVenv(): string {
-        return path.join(this.storageDir, `venv-${Date.now().toString(36)}`);
+    private async newVenv(withMark = true): Promise<string> {
+        let ms = Date.now();
+        for (;;) {
+            const name = `venv-${ms.toString(36)}`;
+            const venv = path.join(this.storageDir, name);
+            if (!withMark) { return venv; }
+            const mark = path.join(this.storageDir, `${BUILDING_PREFIX}${name}`);
+            try {
+                await fs.promises.writeFile(mark, JSON.stringify({ pid: process.pid, host: os.hostname(), time: ms }), { flag: 'wx' });
+            } catch (error: any) {
+                if (error?.code !== 'EEXIST') { throw error; }
+                ms += 1; // another window got this name: the next millisecond
+                continue;
+            }
+            if (!fs.existsSync(venv)) { return venv; }
+            // A build that ended before left its folder under this name. The
+            // folder stays (it may still hold an environment); only the mark
+            // goes, and the next millisecond is tried.
+            await fs.promises.rm(mark, { force: true }).catch(() => undefined);
+            ms += 1;
+        }
+    }
+
+    /** The mark of a build goes when the build has ended: after activate, or after a failed folder was removed. */
+    private async dropMark(venv: string): Promise<void> {
+        await fs.promises.rm(path.join(this.storageDir, `${BUILDING_PREFIX}${path.basename(venv)}`), { force: true })
+            .catch(() => undefined);
+    }
+
+    /**
+     * A `building-` mark counts while its process lives on this host, or on
+     * another host, and is younger than IN_USE_MAX_MS; one that can't be read
+     * is being written and counts. A mark that is not there counts for nothing.
+     */
+    private async markCounts(mark: string): Promise<boolean> {
+        let raw: string;
+        try {
+            raw = await fs.promises.readFile(mark, 'utf-8');
+        } catch (error: any) {
+            return error?.code !== 'ENOENT'; // no mark: nothing; one that cannot be read: being written
+        }
+        let m: { pid?: number; host?: string; time?: number };
+        try {
+            m = JSON.parse(raw);
+        } catch {
+            // Being written right now, or left empty by a full disk: then it counts no longer than any other.
+            const stat = await fs.promises.stat(mark).catch(() => null);
+            return stat !== null && Date.now() - stat.mtimeMs < IN_USE_MAX_MS;
+        }
+        const young = Date.now() - (m.time ?? 0) < IN_USE_MAX_MS;
+        if (m.host !== os.hostname()) { return young; } // another host: its process number says nothing
+        return young && isAlive(m.pid ?? -1);
     }
 
     /** Run something from the active environment, marked so that no window removes it meanwhile. */
@@ -377,17 +419,31 @@ export class PythonEnvironmentManager {
                 const active = path.basename(await this.activeVenv());
                 return (await fs.promises.readdir(this.storageDir)).filter(n => VENV_FOLDER.test(n) && n !== active);
             };
-            if ((await unused()).length === 0) { return; }
+            const names = await fs.promises.readdir(this.storageDir);
+            if (!names.some(n => n.startsWith(BUILDING_PREFIX)) && (await unused()).length === 0) { return; }
             const doomed: string[] = [];
             // Under the lock, because a folder that another window is building looks unused too.
             await this.withLock(undefined, undefined, async () => {
                 for (const name of await unused()) {
                     const venv = path.join(this.storageDir, name);
+                    // Right before each rename, in this order: is it being built, is it in use, is it the active
+                    // one now? The mark comes first, because a build makes its folder active before it takes
+                    // the mark away.
+                    if (await this.markCounts(path.join(this.storageDir, `${BUILDING_PREFIX}${name}`))) { continue; }
                     if (name.endsWith('.old')) { doomed.push(venv); continue; }
                     if (await this.isInUse(venv)) { continue; }
+                    if (path.basename(await this.activeVenv()) === name) { continue; }
                     // Renamed first: Windows refuses that while a Python runs from it, and then the folder stays whole.
-                    const old = `${this.newVenv()}${doomed.length}.old`;
+                    const old = `${await this.newVenv(false)}${doomed.length}.old`;
                     await fs.promises.rename(venv, old).then(() => doomed.push(old), () => undefined);
+                }
+                // A dead mark goes together with its folder, and a mark without a folder goes too, when it is dead.
+                for (const name of await fs.promises.readdir(this.storageDir)) {
+                    if (!name.startsWith(BUILDING_PREFIX)) { continue; }
+                    const folder = name.slice(BUILDING_PREFIX.length);
+                    if (fs.existsSync(path.join(this.storageDir, folder))) { continue; }
+                    if (await this.markCounts(path.join(this.storageDir, name))) { continue; }
+                    await fs.promises.rm(path.join(this.storageDir, name), { force: true }).catch(() => undefined);
                 }
             }, false);
             for (const venv of doomed) { await this.discard(venv); }
@@ -439,10 +495,10 @@ export class PythonEnvironmentManager {
 
     /** Returns the new environment, already in use. */
     private async buildNew(progress: Progress | undefined, signal: AbortSignal | undefined): Promise<string> {
-        const uv = this.setting<boolean>('useUv', true) ? await this.findUv() : null;
+        const uv = this.setting<boolean>('useUv', true) ? await this.findUv(signal) : null;
 
         progress?.report({ message: 'Locating Python…' });
-        const probes = await this.probePythons();
+        const probes = await this.probePythons(signal);
         const ranked = rankByWheels(probes, p => p.version, p => p.system);
         const configured = this.setting<string>('pythonPath', '').trim();
         if (configured && ranked.length === 0) {
@@ -466,14 +522,16 @@ export class PythonEnvironmentManager {
 
     /** Fill a new folder, check it, switch to it. On any failure the folder goes. */
     private async buildIn(fill: (venv: string) => Promise<void>, signal: AbortSignal | undefined): Promise<string> {
-        const venv = this.newVenv();
+        const venv = await this.newVenv();
         try {
             await fill(venv);
             await this.finish(venv, signal);
             await this.activate(venv);
+            await this.dropMark(venv);
             return venv;
         } catch (error) {
             await this.discard(venv);
+            await this.dropMark(venv);
             throw error;
         }
     }
@@ -689,17 +747,23 @@ export class PythonEnvironmentManager {
     }
 
     /** Ask every candidate for its version, in parallel. Order follows pythonCandidates(). */
-    private async probePythons(): Promise<Probe[]> {
+    private async probePythons(signal?: AbortSignal): Promise<Probe[]> {
         const candidates = this.pythonCandidates();
         if (!this.setting<string>('pythonPath', '').trim()) {
             // The Python of the present environment may no longer be on PATH.
             candidates.push({ cmd: await this.pythonBehind(this.venvPython(await this.activeVenv())), args: [] });
         }
         return Promise.all(candidates.map(async candidate => {
-            const version = await this.queryVersion(candidate).catch(() => null);
+            const version = await this.queryVersion(candidate, signal).catch(error => {
+                if (error instanceof ProcessCancelledError) { throw error; } // Cancel is not "no version"
+                return null;
+            });
             const system = isSupportedPython(version)
-                ? await this.run(candidate.cmd, [...candidate.args, '-c', SYSTEM_QUERY], VERSION_TIMEOUT_MS, undefined, false)
-                    .then(r => parseSystem(r.stdout), thisSystem)
+                ? await this.run(candidate.cmd, [...candidate.args, '-c', SYSTEM_QUERY], VERSION_TIMEOUT_MS, signal, false)
+                    .then(r => parseSystem(r.stdout), error => {
+                        if (error instanceof ProcessCancelledError) { throw error; }
+                        return thisSystem();
+                    })
                 : thisSystem();
             return { candidate, version, system };
         }));
@@ -713,22 +777,25 @@ export class PythonEnvironmentManager {
         return py.cmd;
     }
 
-    private async findUv(): Promise<string | null> {
+    private async findUv(signal?: AbortSignal): Promise<string | null> {
         const home = process.env.HOME || process.env.USERPROFILE || '';
         const exe = process.platform === 'win32' ? 'uv.exe' : 'uv';
         const candidates = ['uv', path.join(home, '.local', 'bin', exe), path.join(home, '.cargo', 'bin', exe)];
         for (const candidate of candidates) {
             try {
-                const r = await this.run(candidate, ['--version'], VERSION_TIMEOUT_MS, undefined, false);
+                const r = await this.run(candidate, ['--version'], VERSION_TIMEOUT_MS, signal, false);
                 if (r.exitCode === 0) { return candidate; }
-            } catch { /* not there */ }
+            } catch (error) {
+                if (error instanceof ProcessCancelledError) { throw error; } // Cancel is not "not there"
+                /* not there */
+            }
         }
         return null;
     }
 
     /** Version of an interpreter, or null if it ran but printed none. Throws if it cannot run. */
-    private async queryVersion(c: PythonCommand): Promise<[number, number] | null> {
-        const result = await this.run(c.cmd, [...c.args, '--version'], VERSION_TIMEOUT_MS, undefined, false);
+    private async queryVersion(c: PythonCommand, signal?: AbortSignal): Promise<[number, number] | null> {
+        const result = await this.run(c.cmd, [...c.args, '--version'], VERSION_TIMEOUT_MS, signal, false);
         if (result.exitCode !== 0) { return null; }
         return parsePythonVersion(result.stdout + ' ' + result.stderr);
     }
@@ -737,26 +804,65 @@ export class PythonEnvironmentManager {
 
     /**
      * Every VS Code window shares one venv in global storage. The lock is a
-     * directory (mkdir is atomic) holding the owner's pid, so a crashed
-     * window's lock can be detected and cleared.
+     * directory (mkdir is atomic) holding the owner's pid, a random id and
+     * the host name, so a crashed window's lock can be detected and cleared,
+     * and a window removes or renews the lock only while its own id is in it.
      */
     private async withLock<T>(progress: Progress | undefined, token: vscode.CancellationToken | undefined, fn: () => Promise<T>, wait = true): Promise<T> {
+        const lockId = randomUUID();
+        const ownerFile = path.join(this.lockPath, 'owner.json');
+        const ownerNow = () => JSON.stringify({ pid: process.pid, host: os.hostname(), id: lockId, time: Date.now() });
         const started = Date.now();
         let announced = false;
+        /**
+         * An old lock time seen while it was held: the computer may have
+         * slept. It is stale only when the time stands still for
+         * TIMEOUTS.lockWatch while this window watches it.
+         */
+        let watch: { time: number; since: number } | undefined;
         for (;;) {
             try {
                 await fs.promises.mkdir(this.lockPath);
-                await fs.promises.writeFile(path.join(this.lockPath, 'owner.json'),
-                    JSON.stringify({ pid: process.pid, time: Date.now() }));
+                try {
+                    await fs.promises.writeFile(ownerFile, ownerNow());
+                } catch (error: any) {
+                    // ENOENT: a window with an older version took the lock in between: try again.
+                    if (error?.code !== 'ENOENT') { throw error; }
+                    continue;
+                }
                 break;
             } catch (error: any) {
                 if (error?.code !== 'EEXIST') { throw error; }
-                if (await this.lockIsStale()) {
-                    this.log('Clearing a stale environment lock');
-                    await fs.promises.rm(this.lockPath, { recursive: true, force: true });
+                if (token?.isCancellationRequested) { throw new ProcessCancelledError(); }
+                const look = await this.lockIsStale();
+                if (look.state === 'gone') {
+                    watch = undefined;
+                    // On Windows a folder that is being deleted is still there
+                    // for mkdir: look at Cancel and wait a moment before the next try.
+                    await sleep(50);
                     continue;
                 }
+                if (look.state === 'stale') {
+                    watch = undefined;
+                    this.log('Clearing a stale environment lock');
+                    if (await this.clearStaleLock(look.owner)) { continue; }
+                }
+                // The clean-up never waits for a lock, and never watches one.
                 if (!wait) { throw new LockHeldError(); }
+                if (look.state === 'held') {
+                    if (look.watch) {
+                        if (watch && watch.time === look.watch.time) {
+                            if (Date.now() - watch.since >= TIMEOUTS.lockWatch) {
+                                this.log('Clearing an environment lock whose time stands still');
+                                if (await this.clearStaleLock(look.watch)) { continue; }
+                            }
+                        } else {
+                            watch = { time: look.watch.time, since: Date.now() };
+                        }
+                    } else {
+                        watch = undefined;
+                    }
+                }
                 if (token?.isCancellationRequested) {
                     throw new ProcessCancelledError();
                 }
@@ -771,32 +877,91 @@ export class PythonEnvironmentManager {
                 await sleep(1000);
             }
         }
-        const ownerFile = path.join(this.lockPath, 'owner.json');
+        let renewal: Promise<void> = Promise.resolve();
         const heartbeat = setInterval(() => {
-            fs.promises.writeFile(ownerFile, JSON.stringify({ pid: process.pid, time: Date.now() })).catch(() => undefined);
+            // Renew the time only while the id in the lock is this window's own.
+            renewal = fs.promises.readFile(ownerFile, 'utf-8').then(raw => {
+                const held = JSON.parse(raw) as LockOwner;
+                if (held?.id === lockId) { return fs.promises.writeFile(ownerFile, ownerNow()); }
+            }, () => undefined).catch(() => undefined);
         }, LOCK_HEARTBEAT_MS);
         try {
             return await fn();
         } finally {
             clearInterval(heartbeat);
-            await fs.promises.rm(this.lockPath, { recursive: true, force: true }).catch(() => undefined);
+            await renewal; // or the lock is read half-written, or written again after it was given back
+            await this.releaseLock(lockId);
         }
     }
 
-    private async lockIsStale(): Promise<boolean> {
+    /** Give the lock back, but only while the id in it is this window's own. */
+    private async releaseLock(lockId: string): Promise<void> {
         try {
             const raw = await fs.promises.readFile(path.join(this.lockPath, 'owner.json'), 'utf-8');
-            const owner = JSON.parse(raw) as { pid: number; time: number };
-            if (!isAlive(owner.pid)) { return true; }
-            // Owner alive (or not ours to signal): stale only if its heartbeat stopped,
-            // which also covers a reused pid.
-            return Date.now() - owner.time > LOCK_STALE_MS;
+            const held = JSON.parse(raw) as LockOwner;
+            if (held?.id !== lockId) { return; } // another window holds it now: leave it be
+            await fs.promises.rm(this.lockPath, { recursive: true, force: true });
         } catch {
-            // Lock dir without an owner file: the owner died between mkdir and write,
-            // or is writing right now. Treat it as stale only after a grace period.
-            const stat = await fs.promises.stat(this.lockPath).catch(() => null);
-            return !stat || Date.now() - stat.mtimeMs > 30000;
+            // Gone already, or not ours to judge.
         }
+    }
+
+    /**
+     * What the lock says at the moment of the look: given back ('gone'),
+     * stale with the owner that was judged, or held by another window.
+     */
+    private async lockIsStale(): Promise<LockLook> {
+        let owner: LockOwner | null = null;
+        // A file without an id or a host is read too: 0.5.1 in another window writes it so.
+        const raw = await fs.promises.readFile(path.join(this.lockPath, 'owner.json'), 'utf-8').catch(() => null);
+        if (raw) { try { owner = JSON.parse(raw) as LockOwner; } catch { owner = null; } }
+        if (owner) {
+            // The process number says something only on the same host.
+            if ((owner.host ?? os.hostname()) === os.hostname() && !isAlive(owner.pid)) { return { state: 'stale', owner }; }
+            // An old time may only mean the computer slept: it is stale when
+            // it stands still for TIMEOUTS.lockWatch, which the caller watches.
+            return Date.now() - owner.time > LOCK_STALE_MS ? { state: 'held', watch: owner } : { state: 'held', watch: null };
+        }
+        // Lock dir without an owner file: the owner died between mkdir and write,
+        // or is writing right now. Treat it as stale only after a grace period.
+        // A file that is there but can't be read is being renewed: its own time counts, not the folder's.
+        const file = raw === null ? null : await fs.promises.stat(path.join(this.lockPath, 'owner.json')).catch(() => null);
+        const stat = file ?? await fs.promises.stat(this.lockPath).catch(() => null);
+        if (!stat) { return { state: 'gone' }; } // the folder is gone: the lock was given back
+        return Date.now() - stat.mtimeMs > 30000 ? { state: 'stale', owner: null } : { state: 'held', watch: null };
+    }
+
+    /**
+     * Clear a lock judged stale: it is renamed to a name of its own first,
+     * then its owner.json is compared with the one that was judged. Is it
+     * another one, a window was faster and has taken the lock: it is renamed
+     * back. When that fails, because a third window holds the place by now,
+     * the one moved aside is removed. Apart from that only the judged one is
+     * removed. False when it can't be moved now: Windows refuses that while
+     * another window reads the file in it, so the caller waits and looks again.
+     */
+    private async clearStaleLock(judged: LockOwner | null): Promise<boolean> {
+        const aside = path.join(this.storageDir, `markitdown-lock-${randomUUID()}`);
+        try {
+            await fs.promises.rename(this.lockPath, aside);
+        } catch (error: any) {
+            return error?.code === 'ENOENT'; // given back in the moment: nothing to clear
+        }
+        let moved: LockOwner | null = null;
+        const raw = await fs.promises.readFile(path.join(aside, 'owner.json'), 'utf-8').catch(() => null);
+        if (raw) { try { moved = JSON.parse(raw) as LockOwner; } catch { moved = null; } }
+        if (sameOwner(moved, judged)) {
+            await fs.promises.rm(aside, { recursive: true, force: true }).catch(() => undefined);
+            return true;
+        }
+        // Another window was faster and holds the lock: give the place back.
+        try {
+            await fs.promises.rename(aside, this.lockPath);
+        } catch {
+            // A third window holds the place by now: remove the one moved aside.
+            await fs.promises.rm(aside, { recursive: true, force: true }).catch(() => undefined);
+        }
+        return true;
     }
 
     // ------------------------------------------------------------- process
@@ -887,6 +1052,11 @@ export class PythonEnvironmentManager {
 
 function lastLines(text: string, n = 3): string {
     return text.trim().split(/\r?\n/).slice(-n).join(' ');
+}
+
+function sameOwner(a: LockOwner | null, b: LockOwner | null): boolean {
+    if (!a || !b) { return !a && !b; }
+    return a.pid === b.pid && a.time === b.time && (a.id ?? null) === (b.id ?? null) && (a.host ?? '') === (b.host ?? '');
 }
 
 function isAlive(pid: number): boolean {

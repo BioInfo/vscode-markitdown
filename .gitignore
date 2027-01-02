@@ -5,6 +5,7 @@ node_modules
 *.vsix
 .DS_Store
 .test-venv
+engine/parts
 __pycache__
 CLAUDE.md
 .claude/

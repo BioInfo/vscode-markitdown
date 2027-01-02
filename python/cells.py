@@ -1,7 +1,10 @@
-"""The cells of a workbook as text, for the Excel converters of markitdown."""
+"""The cells of a workbook as text, for the Excel converters of markitdown.
+
+The escape of a bar in a cell is not here: Excel tables pass through the same class as
+Word, PowerPoint and web pages, and tidy.py puts it on that class for all of them.
+"""
 import datetime
 import math
-import re
 
 
 def cell_text(value):
@@ -13,9 +16,7 @@ def cell_text(value):
         return format(value, ".15g")  # Excel's own precision, without the noise behind it
     if isinstance(value, datetime.datetime) and value.time() == datetime.time():
         value = value.date()
-    # A backslash in front of a bar is doubled, or a reader takes it for part of the escape.
-    text = re.sub(r"(\\*)\|", r"\1\1\\|", str(value))
-    return "<br>".join(text.splitlines())
+    return "<br>".join(str(value).splitlines())
 
 
 def install(converter):

@@ -2,7 +2,7 @@
   "name": "markitdown-vscode",
   "displayName": "MarkItDown",
   "description": "Convert PDF, Word, PowerPoint, Excel, EPUB, HTML, CSV and other files to Markdown inside VS Code",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "publisher": "bioinfo",
   "author": {
     "name": "bioinfo",
@@ -57,6 +57,9 @@
     "out/python/*.js",
     "out/utils/*.js",
     "python/*.py",
+    "engine/*.mjs",
+    "engine/python/**",
+    "engine/parts/**",
     "markitdown.png",
     "README.md",
     "CHANGELOG.md",
@@ -85,19 +88,19 @@
       "explorer/context": [
         {
           "command": "markitdown.convertFile",
-          "when": "resourceExtname =~ /\\.(pdf|docx|pptx|xlsx|xls|html|htm|csv|json|xml|epub|ipynb|msg|png|jpg|jpeg|gif|mp3|wav|m4a|zip)$/i",
+          "when": "resourceScheme =~ /^(file|vscode-remote)$/ && resourceExtname =~ /\\.(pdf|docx|pptx|xlsx|xls|html|htm|csv|json|xml|epub|ipynb|msg|png|jpg|jpeg|gif|mp3|wav|m4a|zip)$/i",
           "group": "markitdown"
         },
         {
           "command": "markitdown.convertFile",
-          "when": "explorerResourceIsFolder",
+          "when": "resourceScheme =~ /^(file|vscode-remote)$/ && explorerResourceIsFolder",
           "group": "markitdown"
         }
       ],
       "editor/title/context": [
         {
           "command": "markitdown.convertFile",
-          "when": "resourceExtname =~ /\\.(pdf|docx|pptx|xlsx|xls|html|htm|csv|json|xml|epub|ipynb|msg|png|jpg|jpeg|gif|mp3|wav|m4a|zip)$/i",
+          "when": "resourceScheme =~ /^(file|vscode-remote)$/ && resourceExtname =~ /\\.(pdf|docx|pptx|xlsx|xls|html|htm|csv|json|xml|epub|ipynb|msg|png|jpg|jpeg|gif|mp3|wav|m4a|zip)$/i",
           "group": "markitdown"
         }
       ]
@@ -106,31 +109,37 @@
       "title": "MarkItDown",
       "properties": {
         "markitdown.openFileOnSuccess": {
+          "scope": "resource",
           "type": "boolean",
           "default": true,
           "description": "Open the Markdown file after a single conversion"
         },
         "markitdown.overwriteExisting": {
+          "scope": "resource",
           "type": "boolean",
           "default": false,
-          "description": "Overwrite an existing Markdown file. When off, the new file gets a number."
+          "markdownDescription": "Replace the Markdown file from an earlier conversion of the same file. A `report.md` you wrote yourself beside `report.pdf` is replaced too. Files that share a name keep separate results, for example `report.pdf.md` and `report.docx.md`. When off, the new file gets a number."
         },
         "markitdown.outputDirectory": {
+          "scope": "resource",
           "type": "string",
           "default": "",
-          "markdownDescription": "Where to write `.md` files. Empty = next to the source file. A relative path is taken from the file's workspace folder, for example `markdown`."
+          "markdownDescription": "Where to write `.md` files. Empty = next to the source file. A relative path starts at the file's workspace folder. It can also start with `~` for your home folder or with `${workspaceFolder}`. With `#markitdown.overwriteExisting#` on, your subfolders are kept there. In a folder with a full path or outside the workspace folder, each workspace folder gets a subfolder with its name, so two projects with the same folder name need different output folders."
         },
         "markitdown.keepDataUris": {
+          "scope": "resource",
           "type": "boolean",
           "default": false,
           "markdownDescription": "Keep embedded images as base64 `data:` URIs in the Markdown (DOCX, PPTX, HTML). This makes files large."
         },
         "markitdown.audioTranscription": {
+          "scope": "resource",
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Transcribe speech in audio files. **This sends the audio to Google's speech recognition service.** When off, audio files are not converted."
+          "markdownDescription": "Transcribe speech in audio files. **This sends the audio to Google's speech recognition service.** When off, audio files are not converted. Needs Python or uv on this computer."
         },
         "markitdown.pdfEngine": {
+          "scope": "resource",
           "type": "string",
           "enum": [
             "liteparse",
@@ -138,17 +147,19 @@
           ],
           "enumDescriptions": [
             "Keeps words apart, finds headings and reads columns in order",
-            "The way up to version 0.4.2. Some tables come out better"
+            "The way up to version 0.4.2. Some tables come out better. Needs Python or uv on this computer"
           ],
           "default": "liteparse",
-          "description": "What reads the text of PDFs. Both run on your computer. markitdown also steps in when LiteParse can't read a file."
+          "description": "What reads the text of PDFs. Both run on your computer."
         },
         "markitdown.pdfHeaders": {
+          "scope": "resource",
           "type": "boolean",
           "default": true,
           "description": "Keep the headers and footers that repeat on the pages of a PDF. When off, other lines that look alike on many pages can go too, such as table rows. Only for LiteParse."
         },
         "markitdown.conversionTimeoutSeconds": {
+          "scope": "resource",
           "type": "number",
           "default": 600,
           "minimum": 10,
@@ -158,13 +169,13 @@
           "type": "string",
           "default": "",
           "scope": "machine",
-          "markdownDescription": "Python interpreter used to build the extension's environment, for example `/opt/homebrew/bin/python3.12` or `C:\\Python312\\python.exe`. Leave empty to search PATH. Needs a 64-bit Python 3.10 to 3.14 (3.10 to 3.13 on Intel Macs and macOS 13, 3.11 to 3.14 on Windows ARM). A change takes effect with **MarkItDown: Rebuild Environment**."
+          "markdownDescription": "Convert with this Python, for example `/opt/homebrew/bin/python3.12` or `C:\\Python312\\python.exe`. Leave it empty if you don't need that: MarkItDown brings its own. Needs a 64-bit Python 3.10 to 3.14 (3.10 to 3.13 on Intel Macs and macOS 13, 3.11 to 3.14 on Windows ARM). A change takes effect with **MarkItDown: Rebuild Environment**."
         },
         "markitdown.useUv": {
           "type": "boolean",
           "default": true,
           "scope": "machine",
-          "markdownDescription": "Use [uv](https://docs.astral.sh/uv/) to build the environment when it is installed. It is much faster, and it can download Python if you don't have it. A change takes effect with **MarkItDown: Rebuild Environment**."
+          "markdownDescription": "Use [uv](https://docs.astral.sh/uv/) to set up Python when a file needs it and uv is installed. It is much faster, and it can download Python if you don't have it. A change takes effect with **MarkItDown: Rebuild Environment**."
         },
         "markitdown.pipIndexUrl": {
           "type": "string",
@@ -176,26 +187,29 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
+    "vscode:prepublish": "npm run compile && npm run engine",
+    "engine": "node scripts/engine-parts.mjs",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src --ext ts",
     "test": "npm run compile && npm run lint && npm run test:unit && npm run test:functional",
     "test:unit": "node --test scripts/unit-test.mjs",
-    "test:functional": "node scripts/functional-test.mjs",
-    "test:vscode": "npm run compile && node ./out/test/runTest.js"
+    "test:functional": "npm run engine && node scripts/functional-test.mjs",
+    "test:vscode": "npm run compile && npm run engine && node ./out/test/runTest.js"
   },
   "devDependencies": {
     "@types/glob": "^8.0.0",
     "@types/mocha": "^10.0.1",
     "@types/node": "16.x",
     "@types/vscode": "^1.74.0",
+    "@llamaindex/liteparse-wasm": "2.26.0",
     "@typescript-eslint/eslint-plugin": "^5.45.0",
     "@typescript-eslint/parser": "^5.45.0",
     "@vscode/test-electron": "3.1.0",
     "eslint": "^8.28.0",
     "glob": "^8.0.3",
     "mocha": "^10.1.0",
+    "pyodide": "314.0.8",
     "typescript": "^4.9.4"
   },
   "overrides": {
@@ -214,7 +228,7 @@
     },
     "virtualWorkspaces": {
       "supported": false,
-      "description": "MarkItDown converts files on the local disk with a Python process, so it needs a real file system."
+      "description": "MarkItDown converts files on the local disk in a process on this computer, so it needs a real file system."
     }
   }
 }

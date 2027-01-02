@@ -1,10 +1,13 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
-import * as fs from 'fs';
-import { ConversionOrchestrator, isSupportedFile } from './conversion/orchestrator';
-import { BatchResult, listFiles, summarize } from './conversion/messages';
+import { ConversionOrchestrator, isSupportedFile, ways } from './conversion/orchestrator';
+import { findFiles, LeftOut } from './conversion/findFiles';
+import { claimKey } from './conversion/outputPath';
+import { BatchResult, listFiles, question, summarize } from './conversion/messages';
+import { Converter } from './conversion/way';
+import { BuiltIn } from './python/builtIn';
 import { PythonEnvironmentManager } from './python/environmentManager';
-import { killAllChildren } from './python/process';
+import { allowChildren, killAllChildren } from './python/process';
 import { ConfigurationManager } from './config/configurationManager';
 import { ErrorHandler, categorize, ErrorCategory } from './utils/errorHandler';
 import { SUPPORTED_EXTENSIONS } from './formats';
@@ -12,13 +15,14 @@ import { SUPPORTED_EXTENSIONS } from './formats';
 let errorHandler: ErrorHandler;
 let pythonManager: PythonEnvironmentManager;
 let orchestrator: ConversionOrchestrator;
+let builtIn: BuiltIn;
+let converter: Converter;
 let initializePromise: Promise<void> | null = null;
 
 const FOLDER_CONFIRM_THRESHOLD = 25;
-const SKIP_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.vscode-test']);
 
 /**
- * Set up the Python environment on first use, behind a cancellable progress
+ * Set up the Python environment when a file needs one, behind a cancellable progress
  * notification. Later calls reuse the promise. A failure resets it so the
  * next command retries (after the user installs Python, say).
  */
@@ -40,9 +44,18 @@ function ensureInitialized(): Promise<void> {
 }
 
 export function activate(context: vscode.ExtensionContext) {
+    // A previous deactivate closed the process module: open it again.
+    allowChildren();
     errorHandler = new ErrorHandler();
     pythonManager = new PythonEnvironmentManager(context, errorHandler);
-    orchestrator = new ConversionOrchestrator(pythonManager, new ConfigurationManager(), errorHandler);
+    const configManager = new ConfigurationManager();
+    const log = (line: string) => errorHandler.log(`[${new Date().toISOString()}] ${line}`);
+    builtIn = new BuiltIn(context.extensionPath, log);
+    converter = new Converter({
+        python: pythonManager, builtIn, setUp: ensureInitialized, log,
+        pythonPath: () => vscode.workspace.getConfiguration('markitdown').get<string>('pythonPath', '').trim(),
+    });
+    orchestrator = new ConversionOrchestrator(converter, configManager, errorHandler);
 
     context.subscriptions.push(
         vscode.commands.registerCommand('markitdown.convertFile',
@@ -54,11 +67,12 @@ export function activate(context: vscode.ExtensionContext) {
                 { location: vscode.ProgressLocation.Notification, title: 'MarkItDown: rebuilding environment', cancellable: true },
                 (progress, token) => pythonManager.rebuild(progress, token)
             );
+            converter.forget();
             vscode.window.showInformationMessage('MarkItDown environment rebuilt.');
         }, 'Failed to rebuild the environment')),
 
         vscode.commands.registerCommand('markitdown.showEnvironmentInfo', () => report(async () => {
-            const info = await pythonManager.describeEnvironment();
+            const info = `${await converter.describe(ways(configManager.getConfiguration()))}\n${await pythonManager.describeEnvironment()}`;
             errorHandler.log(`--- Environment info ---\n${info}`);
             errorHandler.outputChannel.show();
         }, 'Failed to read environment info')),
@@ -79,15 +93,25 @@ async function report(fn: () => Promise<void>, context: string): Promise<void> {
     }
 }
 
+/**
+ * The file in front: the active tab's `uri`, or its `modified` in a comparison.
+ * Read the two fields, don't test the class: text, custom and notebook tabs all have them.
+ */
+function activeTabUri(): vscode.Uri | undefined {
+    const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input as
+        { uri?: vscode.Uri; modified?: vscode.Uri } | undefined;
+    return input?.modified ?? input?.uri;
+}
+
 async function convertCommand(uri?: vscode.Uri, selected?: vscode.Uri[]): Promise<void> {
-    const active = vscode.window.activeTextEditor?.document.uri;
+    const front = activeTabUri();
     let targets: vscode.Uri[];
     if (selected && selected.length > 0) {
         targets = selected; // Explorer multi-select passes the full selection second
     } else if (uri) {
         targets = [uri];
-    } else if (active?.scheme === 'file' && isSupportedFile(active.fsPath)) {
-        targets = [active];
+    } else if (front?.scheme === 'file' && isSupportedFile(front.fsPath)) {
+        targets = [front];
     } else {
         const picked = await vscode.window.showOpenDialog({
             canSelectMany: true,
@@ -98,66 +122,75 @@ async function convertCommand(uri?: vscode.Uri, selected?: vscode.Uri[]): Promis
         targets = picked;
     }
 
-    const files = await expandFolders(targets);
-    if (files === null) { return; } // declined the confirmation
+    const found = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Looking for files', cancellable: true },
+        (_progress, token) => findFiles(targets.map(t => t.fsPath), () => token.isCancellationRequested)
+    );
+    if (found.cancelled) { return; } // nothing is converted, and no message comes
+
+    if (found.folder && found.files.length > FOLDER_CONFIRM_THRESHOLD) {
+        const choice = await vscode.window.showWarningMessage(
+            question(found.files), { modal: true }, 'Convert');
+        if (choice !== 'Convert') { return; }
+    }
+
+    // A selected file keeps its own uri: one that is not on disk is refused, not read from the disk.
+    const given = new Map(targets.map(t => [t.fsPath, t]));
+    const files = found.files.map(p => given.get(p) ?? vscode.Uri.file(p));
     if (files.length === 0) {
-        vscode.window.showWarningMessage('MarkItDown: no supported files found.');
+        if (found.left.length > 0) {
+            const text = `MarkItDown: no supported files found, ${found.left.length} left out.`;
+            errorHandler.log(`[${new Date().toISOString()}] ${text}\n${listFiles({ converted: [], nothing: [], failed: [], skipped: 0, left: found.left })}`);
+            vscode.window.showWarningMessage(text, 'Show Details').then(s => {
+                if (s === 'Show Details') { errorHandler.outputChannel.show(); }
+            });
+        } else {
+            vscode.window.showWarningMessage('MarkItDown: no supported files found.');
+        }
         return;
     }
 
-    await ensureInitialized();
+    if (files.length === 1) {
+        await orchestrator.check(files[0]); // refused before the question and the setup
+    }
+    if (!await settleEdits(files)) { return; }
+    await orchestrator.prepare(files);
 
-    if (files.length === 1 && targets.length === 1 && targets[0].fsPath === files[0].fsPath) {
+    if (files.length === 1 && targets.length === 1 && targets[0].fsPath === files[0].fsPath && found.left.length === 0) {
         await vscode.window.withProgress(
             { location: vscode.ProgressLocation.Notification, title: `Converting ${path.basename(files[0].fsPath)}`, cancellable: true },
-            (_progress, token) => orchestrator.convertFile(files[0], { token })
+            (progress, token) => orchestrator.convertFile(files[0], { token, note: message => progress.report({ message }) })
         );
         return;
     }
-    await convertBatch(files);
+    await convertBatch(files, found.left);
 }
 
-/** Replace folders with the supported files inside them (recursive). Null = user declined. */
-async function expandFolders(targets: vscode.Uri[]): Promise<vscode.Uri[] | null> {
-    const files: vscode.Uri[] = [];
-    let sawFolder = false;
-    for (const target of targets) {
-        const stat = await fs.promises.stat(target.fsPath).catch(() => null);
-        if (stat?.isDirectory()) {
-            sawFolder = true;
-            await walk(target.fsPath, files);
-        } else if (targets.length === 1 || isSupportedFile(target.fsPath)) {
-            // A single explicit file is passed through so an unsupported one gets a clear error;
-            // in a multi-select, unsupported files are skipped.
-            files.push(target);
+/** Python reads the disk, so ask what to do with unsaved edits. False when the question was closed. */
+async function settleEdits(files: vscode.Uri[]): Promise<boolean> {
+    const wanted = new Set(files.map(f => claimKey(f.fsPath)));
+    // Only documents on disk: the old side of a comparison and the cells of a notebook have the same path.
+    const dirty = [...vscode.workspace.textDocuments, ...vscode.workspace.notebookDocuments]
+        .filter(d => d.isDirty && d.uri.scheme === 'file' && wanted.has(claimKey(d.uri.fsPath)));
+    if (dirty.length === 0) { return true; }
+    const text = dirty.length === 1
+        ? `${path.basename(dirty[0].uri.fsPath)} has unsaved changes.`
+        : `${dirty.length} files have unsaved changes.`;
+    const choice = await vscode.window.showWarningMessage(text,
+        { modal: true, detail: 'MarkItDown converts the file on disk.' }, 'Save and Convert', 'Convert Without Saving');
+    if (choice === 'Save and Convert') {
+        for (const document of dirty) {
+            if (!await document.save()) { throw new Error(`${path.basename(document.uri.fsPath)} could not be saved.`); }
         }
     }
-    if (sawFolder && files.length > FOLDER_CONFIRM_THRESHOLD) {
-        const choice = await vscode.window.showWarningMessage(
-            `Convert ${files.length} files to Markdown?`, { modal: true }, 'Convert');
-        if (choice !== 'Convert') { return null; }
-    }
-    return files;
-}
-
-async function walk(dir: string, out: vscode.Uri[]): Promise<void> {
-    const entries = await fs.promises.readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) {
-            if (!SKIP_DIRS.has(entry.name) && !entry.name.startsWith('.')) {
-                await walk(full, out);
-            }
-        } else if (entry.isFile() && isSupportedFile(full)) {
-            out.push(vscode.Uri.file(full));
-        }
-    }
+    return choice !== undefined;
 }
 
 /** One progress bar, one summary, every file with its result in the output channel. */
-async function convertBatch(files: vscode.Uri[]): Promise<void> {
-    const result: BatchResult = { converted: [], nothing: [], failed: [], skipped: 0 };
+async function convertBatch(files: vscode.Uri[], left: LeftOut[]): Promise<void> {
+    const result: BatchResult = { converted: [], nothing: [], failed: [], skipped: 0, left };
     const claimed = new Set<string>();
+    let noSpeech = ''; // why sounds can't be written down here, after the first one
 
     await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'MarkItDown', cancellable: true },
@@ -165,9 +198,15 @@ async function convertBatch(files: vscode.Uri[]): Promise<void> {
             for (let i = 0; i < files.length; i++) {
                 const input = files[i].fsPath;
                 if (token.isCancellationRequested) { result.skipped = files.length - i; break; }
-                progress.report({ message: `${i + 1} of ${files.length}: ${path.basename(input)}`, increment: 100 / files.length });
+                const message = `${i + 1} of ${files.length}: ${path.basename(input)}`;
+                progress.report({ message, increment: 100 / files.length });
+                if (noSpeech && orchestrator.asksForSpeech(files[i])) {
+                    result.failed.push({ input, error: noSpeech });
+                    continue;
+                }
+                const note = (more: string) => progress.report({ message: more ? `${message}. ${more}` : message });
                 try {
-                    const { outputPath, warnings } = await orchestrator.convertFile(files[i], { token, quiet: true, claimed });
+                    const { outputPath, warnings } = await orchestrator.convertFile(files[i], { token, quiet: true, claimed, note });
                     if (outputPath) {
                         result.converted.push({ input, output: outputPath, warnings });
                     } else {
@@ -179,6 +218,7 @@ async function convertBatch(files: vscode.Uri[]): Promise<void> {
                     if (info.category === ErrorCategory.EnvironmentMissing) {
                         initializePromise = null; // rebuild on the next command
                         result.failed.push({ input, error: info.message });
+                        if (orchestrator.asksForSpeech(files[i])) { noSpeech = info.message; continue; }
                         result.skipped = files.length - i - 1;
                         result.stopped = info.message;
                         break; // every other file would fail the same way
@@ -208,4 +248,5 @@ export function deactivate() {
     // Stop any install or conversion still running (they run in their own
     // process group, so they would otherwise outlive the window).
     killAllChildren();
+    builtIn?.dispose();
 }

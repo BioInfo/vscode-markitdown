@@ -19,6 +19,12 @@ VERSION = "2.26.0"
 _UNPACKED_BYTES = 300_000_000
 _UNPACKED_TIMES = 50
 
+# LiteParse stops after 1,000 pages without a word, unless it is told how many to read. It also keeps every page
+# in memory, 2 GB for about 2,200 full ones. So a longer PDF is read in parts, and only the text is kept. Small
+# parts take less memory, but LiteParse sets the level of a heading by the pages it reads together.
+_PAGES_AT_ONCE = 1000
+_PAGES_IN_A_PART = 500
+
 
 class EngineUnavailable(Exception):
     pass
@@ -53,14 +59,33 @@ def load():
 def convert(path, *, headers=True):
     LiteParse = load()
     refuse_greedy(path)
-    result = _parse(LiteParse, path, headers)
-    if not headers and any(_letters(page.text) and not _letters(page.markdown) for page in result.pages):
-        whole = {page.page_num: page for page in _parse(LiteParse, path, True).pages}
-        result.pages = [page if _letters(page.markdown) else whole.get(page.page_num, page) for page in result.pages]
-    return _finish(result, headers)
+    texts, seen = [], _Seen()
+    total = _parse(LiteParse, path, headers, 1, 1).total_pages
+    size = total if total <= _PAGES_AT_ONCE else _PAGES_IN_A_PART
+    nothing = 0
+    for first in range(1, total + 1, size or 1):
+        result = _parse(LiteParse, path, headers, first, size)
+        if not headers and any(_letters(page.text) and not _letters(page.markdown) for page in result.pages):
+            whole = {page.page_num: page for page in _parse(LiteParse, path, True, first, size).pages}
+            result.pages = [page if _letters(page.markdown) else whole.get(page.page_num, page) for page in result.pages]
+        texts += _texts(result.pages, headers, seen)
+        # A damaged PDF can claim a million pages. Two parts without one are its end, a single one can be a bad stretch.
+        nothing = 0 if result.pages else nothing + 1
+        if nothing == 2:
+            break
+    return "\n\n".join(texts) + ("\n" if texts else ""), _warnings(seen, total)
 
 
-def _parse(LiteParse, path, headers):
+class _Seen:
+    """What the warnings need to know of the pages that were read."""
+
+    def __init__(self):
+        self.read, self.scans, self.garbled, self.melted = set(), [], [], []
+        self.pictures = {}  # place on the page: numbers of the pages with a picture there
+
+
+def _parse(LiteParse, path, headers, first, count):
+    part = {"target_pages": f"{first}-{first + count - 1}"} if first > 1 else {}
     try:
         return LiteParse(
             output_format="markdown",
@@ -74,10 +99,14 @@ def _parse(LiteParse, path, headers):
             continue_on_page_error=True,
             normalize_punctuation=False,
             keep_headers_footers=headers,
+            max_pages=count,
+            **part,
         ).parse(path)
     except BaseException as exc:
         # A fault in LiteParse's Rust code arrives as a PanicException, which is no Exception.
         if not isinstance(exc, Exception) and type(exc).__name__ != "PanicException":
+            raise
+        if isinstance(exc, MemoryError):
             raise
         text = str(exc)
         if "password" in text.lower():
@@ -88,21 +117,30 @@ def _parse(LiteParse, path, headers):
         raise EngineFailed(f"LiteParse could not read this PDF: {text}") from exc
 
 
-def _finish(result, headers):
-    sideways = _sideways(result.pages, headers)
-    melted, pages = [], []
-    for page in result.pages:
+def _texts(pages, headers, seen):
+    sideways = _sideways(pages, headers)
+    texts = []
+    for page in pages:
         text = _UNDERLINE.sub("", _PICTURE.sub("", page.markdown))
         text, unsure = _split_melted_rows(text, page)
         if unsure:
-            melted.append(page.page_num)
+            seen.melted.append(page.page_num)
         if any("$" in item.text for item in page.text_items):
             text = _escape_prices(text)
         text = "\n\n".join([text, "  \n".join(sideways[page.page_num])])
         text = re.sub(r"\n{3,}", "\n\n", text).strip()
         if text:
-            pages.append(text)
-    return "\n\n".join(pages) + ("\n" if pages else ""), _warnings(result, _count_pictures(result.pages), melted)
+            texts.append(text)
+        seen.read.add(page.page_num)
+        if not page.text.strip() and _shows_something(page):
+            seen.scans.append(page.page_num)
+        if _unreadable(page.markdown):
+            seen.garbled.append(page.page_num)
+        for b in page.blocks or []:
+            if b.kind == "figure" and b.bbox:
+                place = tuple(round(v) for v in (b.bbox.x, b.bbox.y, b.bbox.width, b.bbox.height))
+                seen.pictures.setdefault(place, set()).add(page.page_num)
+    return texts
 
 
 # Placeholders for pictures that are not saved, so the links would lead nowhere.
@@ -124,21 +162,11 @@ def _sideways(pages, headers):
     return {n: [t for t in texts if headers or on[t] < 4] for n, texts in found.items()}
 
 
-def _count_pictures(pages):
-    """A logo at the same place on most pages counts once."""
-    places = {}
-    for page in pages:
-        for b in page.blocks or []:
-            if b.kind == "figure" and b.bbox:
-                places.setdefault(tuple(round(v) for v in (b.bbox.x, b.bbox.y, b.bbox.width, b.bbox.height)), set()).add(page.page_num)
-    return sum(1 if len(on) > 3 and len(on) > len(pages) / 2 else len(on) for on in places.values())
-
-
-def _warnings(result, pictures, melted):
-    total = len(result.pages) + len(result.page_errors)
-    scans = [p.page_num for p in result.pages if not p.text.strip() and _shows_something(p)]
-    garbled = [p.page_num for p in result.pages if _unreadable(p.markdown)]
-    failed = [e.page_num for e in result.page_errors]
+def _warnings(seen, total):
+    scans, garbled, melted = seen.scans, seen.garbled, seen.melted
+    failed = [n for n in range(1, total + 1) if n not in seen.read]
+    # A logo at the same place on most pages counts once.
+    pictures = sum(1 if len(on) > 3 and len(on) > len(seen.read) / 2 else len(on) for on in seen.pictures.values())
     out = []
     if scans and len(scans) == total:
         out.append(("This PDF is a scan and has no text." if total == 1 else f"All {total} pages are scans and have no text.")
@@ -250,7 +278,7 @@ def _escape_prices(text):
 
 
 def _is_formula(s):
-    return bool(re.search(r"[\\^_{}]", s)) or not re.search(r"[A-Za-z]{2}|\d\s|\s\d", s) and not s[0].isdigit()
+    return bool(re.search(r"[\\^_{}]", s)) or not re.search(r"[A-Za-z]{2}|\d\s|\s\d", s) and not s[:1].isdigit()
 
 
 # LiteParse makes one row of everything between two drawn lines, and mixes the numbers of its columns.

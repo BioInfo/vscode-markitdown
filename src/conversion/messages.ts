@@ -1,5 +1,7 @@
 // What a person reads after a conversion. No vscode import, so plain-Node tests cover it.
 
+import * as path from 'path';
+
 export interface Announcement {
     text: string;
     /** Something is missing or was guessed. */
@@ -18,6 +20,8 @@ export interface BatchResult {
     skipped: number;
     /** Why the run ended early by itself. */
     stopped?: string;
+    /** Paths the search left out, and why: an unreadable folder, a link, a wrong type. */
+    left?: Array<{ path: string; reason: string }>;
 }
 
 const MAX_IN_NOTIFICATION = 2;
@@ -43,7 +47,9 @@ export function summarize(result: BatchResult): Announcement {
     if (result.nothing.length) { parts.push(`${result.nothing.length} with nothing to convert`); }
     if (result.failed.length) { parts.push(`${result.failed.length} failed`); }
     if (result.skipped) { parts.push(`${result.skipped} skipped${result.stopped ? '' : ' (cancelled)'}`); }
-    const warn = noted + result.nothing.length + result.failed.length > 0;
+    const left = result.left ?? [];
+    if (left.length) { parts.push(`${left.length} left out`); }
+    const warn = noted + result.nothing.length + result.failed.length + left.length > 0;
     return { text: `MarkItDown: ${parts.join(', ')}${result.stopped ? `. ${result.stopped}` : ''}`, warn, details: warn };
 }
 
@@ -54,7 +60,20 @@ export function listFiles(result: BatchResult): string {
         ...result.converted.flatMap(f => [`  ${f.input} -> ${f.output}`, ...notes(f.warnings)]),
         ...result.nothing.flatMap(f => [`  ${f.input} -> nothing to convert`, ...notes(f.warnings)]),
         ...result.failed.flatMap(f => [`  ${f.input} -> failed`, ...notes([f.error])]),
+        ...(result.left ?? []).flatMap(l => [`  ${l.path} -> left out`, ...notes([l.reason])]),
     ].join('\n');
+}
+
+/** The question before a large run: how many files, and how many of each type, the most first. */
+export function question(files: string[]): string {
+    const counts = new Map<string, number>();
+    for (const file of files) {
+        const type = path.extname(file).replace(/^\./, '').toUpperCase();
+        counts.set(type, (counts.get(type) ?? 0) + 1);
+    }
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const kinds = sorted.map(([type, count]) => `${count} ${type}`).join(', ');
+    return `Convert ${files.length} files to Markdown? ${kinds}.`;
 }
 
 /** Python's own messages, cut to the end that matters: some PDFs cause thousands of lines. */

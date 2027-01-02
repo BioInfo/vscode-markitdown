@@ -8,6 +8,7 @@ What each one must give: `scripts/expectations.mjs`.
 | File | What it is | How it was made |
 |---|---|---|
 | `Relatório de café.htm` | HTML page with Portuguese, Greek and Japanese text, a table and a list; spaces and accents in the name | script, written as text |
+| `awkward.xlsx` | Workbook with values that are easily damaged: leading zeros, long numbers, N/A, a bar, a line break, an empty cell | openpyxl, by hand |
 | `sales.xls` | Excel 97-2003 workbook (BIFF8), two sheets with accents, Greek and Japanese | script, xlwt 1.3.0 |
 | `field-report.pdf` | PDF, three pages: headings, paragraphs, a ruled table | script, reportlab 5.0.0 with parts of the DejaVu Sans (Bitstream Vera licence) and Droid Sans Fallback (Apache 2.0) fonts inside |
 | `voyage.epub` | EPUB 3 book, two chapters, a table | script, written as text and zipped |
